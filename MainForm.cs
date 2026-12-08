@@ -3,6 +3,7 @@ using System.Drawing;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Web.WebView2.WinForms;
+using NetYarMohajer.V3;
 
 namespace NetYarMohajer;
 
@@ -80,6 +81,7 @@ public sealed class MainForm : Form
         RefreshAppointmentGrid();
         RefreshDashboard();
         ShowPage("dashboard");
+        ThemeManager.Apply(this);
     }
 
     private void LoadLocalData()
@@ -138,6 +140,7 @@ public sealed class MainForm : Form
         RegisterPage("clients", BuildClientsPage());
         RegisterPage("appointments", BuildAppointmentsPage());
         RegisterPage("browser", BuildBrowserPage());
+        RegisterPage("chromeprofiles", new ChromeProfilesPanel());
         RegisterPage("reports", BuildReportsPage());
         RegisterPage("settings", BuildSettingsPage());
     }
@@ -209,13 +212,13 @@ public sealed class MainForm : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 8,
+            RowCount = 9,
             BackColor = Navy,
             Padding = Padding.Empty
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-        for (int i = 1; i < 7; i++) layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 51));
+        for (int i = 1; i < 8; i++) layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 51));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
         var sectionLabel = new Label
@@ -235,6 +238,7 @@ public sealed class MainForm : Form
         AddNavigation(layout, 4, "browser", "◎   مرورگر ۲۰ تب");
         AddNavigation(layout, 5, "reports", "▤   گزارش‌ها و خروجی");
         AddNavigation(layout, 6, "settings", "⚙   تنظیمات");
+        AddNavigation(layout, 7, "chromeprofiles", "🌐   ۲۰ پروفایل Chrome");
 
         var footer = new Label
         {
@@ -244,7 +248,7 @@ public sealed class MainForm : Form
             TextAlign = ContentAlignment.BottomCenter,
             Font = new Font("Segoe UI", 8.5F)
         };
-        layout.Controls.Add(footer, 0, 7);
+        layout.Controls.Add(footer, 0, 8);
         sidebar.Controls.Add(layout);
         return sidebar;
     }
@@ -309,6 +313,7 @@ public sealed class MainForm : Form
         "clients" => "پرونده مشتریان",
         "appointments" => "مدیریت نوبت‌ها",
         "browser" => "مرورگر چندتب",
+        "chromeprofiles" => "مدیریت ۲۰ پروفایل Chrome",
         "reports" => "گزارش‌ها و خروجی",
         "settings" => "تنظیمات",
         _ => key
@@ -855,6 +860,20 @@ public sealed class MainForm : Form
         openSite.Click += (_, _) => { ShowPage("browser"); _ = NavigateActiveBrowserAsync(OfficialUrl); };
         system.Controls.Add(openSite);
         flow.Controls.Add(system);
+
+        var appearance = CardPanel(1000, 118);
+        appearance.Controls.Add(CardTitle("ظاهر برنامه", "تغییر پوسته روشن و تاریک؛ انتخاب شما ذخیره می‌شود"));
+        var themeButton = MakeButton(ThemeManager.Current == AppTheme.Dark ? "فعال‌سازی تم روشن" : "فعال‌سازی تم تاریک", Blue);
+        themeButton.Location = new Point(15, 12);
+        themeButton.Anchor = AnchorStyles.Left | AnchorStyles.Top;
+        themeButton.Click += (_, _) =>
+        {
+            var selected = ThemeManager.Toggle();
+            ThemeManager.Apply(this, selected);
+            themeButton.Text = selected == AppTheme.Dark ? "فعال‌سازی تم روشن" : "فعال‌سازی تم تاریک";
+        };
+        appearance.Controls.Add(themeButton);
+        flow.Controls.Add(appearance);
         return root;
     }
 
