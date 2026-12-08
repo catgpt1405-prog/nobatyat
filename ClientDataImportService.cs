@@ -99,6 +99,32 @@ public static class ClientDataImportService
         return result;
     }
 
+    private static List<Dictionary<string, string>> RowsToRecords(List<List<string>> rows)
+    {
+        int headerIndex = rows.FindIndex(r => r.Any(v => !string.IsNullOrWhiteSpace(v)));
+        if (headerIndex < 0) throw new InvalidDataException("فایل Excel خالی است.");
+
+        string[] mapped = rows[headerIndex].Select(MapHeader).ToArray();
+        if (mapped.Count(x => x.Length > 0) == 0)
+            throw new InvalidDataException("سرستون شناخته‌شده‌ای در ردیف اول Excel پیدا نشد.");
+
+        var result = new List<Dictionary<string, string>>();
+        for (int r = headerIndex + 1; r < rows.Count; r++)
+        {
+            var record = new Dictionary<string, string>(StringComparer.Ordinal);
+            for (int c = 0; c < Math.Min(mapped.Length, rows[r].Count); c++)
+            {
+                if (mapped[c].Length == 0) continue;
+                string value = rows[r][c].Trim();
+                if (value.Length > 0) record[mapped[c]] = NormalizeChoice(mapped[c], value);
+            }
+            if (record.Count > 0) result.Add(record);
+        }
+
+        if (result.Count == 0) throw new InvalidDataException("در فایل Excel ردیف اطلاعاتی برای ورود پیدا نشد.");
+        return result;
+    }
+
     private static List<List<string>> ParseDelimitedRows(string text, char delimiter)
     {
         var rows = new List<List<string>>();
