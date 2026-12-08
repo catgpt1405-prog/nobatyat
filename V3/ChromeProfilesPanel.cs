@@ -1,88 +1,258 @@
-using System.Drawing;
 using System.Diagnostics;
+using System.Drawing;
 
 namespace NetYarMohajer.V3;
 
+/// <summary>
+/// Compact responsive grid for twenty independent Chrome profiles, with an in-app watchdog.
+/// Monitoring runs while this desktop application is open; it is not a Windows service.
+/// </summary>
 public sealed class ChromeProfilesPanel : UserControl
 {
     private readonly ChromeProfileManager _manager = new();
     private readonly Label[] _statuses = new Label[ChromeProfileManager.ProfileCount];
+    private readonly Panel[] _cards = new Panel[ChromeProfileManager.ProfileCount];
+    private readonly TableLayoutPanel _grid = new();
+    private readonly CheckBox _monitorToggle = new();
+    private readonly CheckBox _recoveryToggle = new();
+    private readonly Label _monitorStatus = new();
+    private readonly System.Windows.Forms.Timer _monitorTimer = new() { Interval = 5000 };
+
+    private bool _changingOptions;
 
     public ChromeProfilesPanel()
     {
         RightToLeft = RightToLeft.Yes;
         BackColor = Color.FromArgb(241, 245, 249);
+        Font = new Font("Tahoma", 8.5F);
         BuildUi();
+        LoadOptions();
+        _monitorTimer.Tick += (_, _) => MonitorTick();
+        if (_monitorToggle.Checked) _monitorTimer.Start();
+        SizeChanged += (_, _) => LayoutProfileGrid();
+        Disposed += (_, _) => _monitorTimer.Dispose();
     }
 
     private void BuildUi()
     {
-        var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new Padding(12) };
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 72));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));
+        var root = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 3,
+            Padding = new Padding(7),
+            BackColor = BackColor
+        };
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 52));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 76));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         Controls.Add(root);
 
         var heading = new Panel { Dock = DockStyle.Fill };
         heading.Controls.Add(new Label
         {
-            Dock = DockStyle.Top, Height = 34, Text = "مدیریت ۲۰ پروفایل مستقل Google Chrome",
-            Font = new Font("Segoe UI", 15, FontStyle.Bold), TextAlign = ContentAlignment.MiddleRight
+            Dock = DockStyle.Top,
+            Height = 27,
+            Text = "۲۰ نشست مستقل Google Chrome",
+            Font = new Font("Tahoma", 12F, FontStyle.Bold),
+            TextAlign = ContentAlignment.MiddleRight,
+            AutoEllipsis = true
         });
         heading.Controls.Add(new Label
         {
-            Dock = DockStyle.Bottom, Height = 28,
-            Text = "هر خانه پوشه داده، کوکی و نشست جداگانه دارد؛ ورود حساب فقط در صفحه رسمی Google انجام می‌شود.",
-            ForeColor = Color.FromArgb(105, 121, 139), TextAlign = ContentAlignment.MiddleRight
+            Dock = DockStyle.Bottom,
+            Height = 21,
+            Text = "کارت‌ها فشرده و واکنش‌گرا هستند؛ تعداد ستون‌ها با عرض صفحه تغییر می‌کند.",
+            ForeColor = Color.FromArgb(105, 121, 139),
+            Font = new Font("Tahoma", 8F),
+            TextAlign = ContentAlignment.MiddleRight,
+            AutoEllipsis = true
         });
         root.Controls.Add(heading, 0, 0);
 
-        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false };
-        actions.Controls.Add(MakeButton("باز کردن همه ۲۰ مرورگر", Color.FromArgb(38, 126, 201), (_, _) => OpenAll()));
-        actions.Controls.Add(MakeButton("بستن پنجره‌های اجراشده", Color.FromArgb(180, 66, 75), (_, _) => CloseAll()));
-        actions.Controls.Add(MakeButton("باز کردن پوشه پروفایل‌ها", Color.FromArgb(28, 145, 105), (_, _) =>
+        var actionHost = new TableLayoutPanel
         {
-            Directory.CreateDirectory(_manager.RootDirectory);
-            Process.Start(new ProcessStartInfo("explorer.exe", _manager.RootDirectory) { UseShellExecute = true });
-        }));
-        root.Controls.Add(actions, 0, 1);
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 2,
+            BackColor = BackColor
+        };
+        actionHost.RowStyles.Add(new RowStyle(SizeType.Absolute, 37));
+        actionHost.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-        var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 5, Padding = new Padding(0, 8, 0, 0) };
-        for (var c = 0; c < 4; c++) grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
-        for (var r = 0; r < 5; r++) grid.RowStyles.Add(new RowStyle(SizeType.Percent, 20));
-        for (var i = 1; i <= ChromeProfileManager.ProfileCount; i++)
+        var buttons = new FlowLayoutPanel
         {
-            var slot = i;
-            var card = new Panel { Dock = DockStyle.Fill, Margin = new Padding(6), Padding = new Padding(10), BackColor = Color.White, BorderStyle = BorderStyle.FixedSingle };
-            var title = new Label { Dock = DockStyle.Top, Height = 30, Text = $"Chrome {slot:00}", Font = new Font("Segoe UI", 11, FontStyle.Bold), TextAlign = ContentAlignment.MiddleRight };
-            var status = new Label { Dock = DockStyle.Top, Height = 26, Text = "آماده اجرا", ForeColor = Color.FromArgb(105, 121, 139), TextAlign = ContentAlignment.MiddleRight };
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.RightToLeft,
+            WrapContents = false,
+            AutoScroll = true,
+            BackColor = BackColor,
+            Margin = Padding.Empty
+        };
+        buttons.Controls.Add(MakeButton("اجرای ۲۰ پروفایل", Color.FromArgb(38, 126, 201), (_, _) => OpenAll()));
+        buttons.Controls.Add(MakeButton("بستن همه", Color.FromArgb(180, 66, 75), (_, _) => CloseAll()));
+        buttons.Controls.Add(MakeButton("چینش پنجره‌ها", Color.FromArgb(28, 145, 105), (_, _) => ArrangeWindows()));
+        buttons.Controls.Add(MakeButton("پوشه اطلاعات", Color.FromArgb(91, 105, 118), (_, _) => OpenProfileFolder()));
+        actionHost.Controls.Add(buttons, 0, 0);
+
+        var options = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.RightToLeft,
+            WrapContents = true,
+            BackColor = BackColor,
+            Padding = new Padding(2, 2, 2, 0)
+        };
+        _monitorToggle.Text = "پایش ۲۴ ساعته (تا وقتی برنامه باز است)";
+        _monitorToggle.AutoSize = true;
+        _monitorToggle.Font = new Font("Tahoma", 8F, FontStyle.Bold);
+        _monitorToggle.CheckedChanged += (_, _) => SaveOptions();
+        options.Controls.Add(_monitorToggle);
+
+        _recoveryToggle.Text = "بازیابی خودکار نشست‌های قطع‌شده";
+        _recoveryToggle.AutoSize = true;
+        _recoveryToggle.Font = new Font("Tahoma", 8F);
+        _recoveryToggle.CheckedChanged += (_, _) => SaveOptions();
+        options.Controls.Add(_recoveryToggle);
+
+        _monitorStatus.AutoSize = true;
+        _monitorStatus.ForeColor = Color.FromArgb(105, 121, 139);
+        _monitorStatus.Font = new Font("Tahoma", 8F);
+        _monitorStatus.Text = "پایش خاموش است";
+        options.Controls.Add(_monitorStatus);
+        actionHost.Controls.Add(options, 0, 1);
+        root.Controls.Add(actionHost, 0, 1);
+
+        _grid.Dock = DockStyle.Fill;
+        _grid.Margin = new Padding(0, 4, 0, 0);
+        _grid.Padding = Padding.Empty;
+        _grid.BackColor = BackColor;
+        root.Controls.Add(_grid, 0, 2);
+
+        for (int slot = 1; slot <= ChromeProfileManager.ProfileCount; slot++)
+        {
+            int current = slot;
+            var card = new Panel
+            {
+                Dock = DockStyle.Fill,
+                Margin = new Padding(3),
+                Padding = new Padding(5),
+                BackColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle
+            };
+            var title = new Label
+            {
+                Dock = DockStyle.Top,
+                Height = 23,
+                Text = $"Chrome {slot:00}",
+                Font = new Font("Tahoma", 9F, FontStyle.Bold),
+                TextAlign = ContentAlignment.MiddleCenter,
+                AutoEllipsis = true
+            };
+            var status = new Label
+            {
+                Dock = DockStyle.Top,
+                Height = 20,
+                Text = "آماده اجرا",
+                ForeColor = Color.FromArgb(105, 121, 139),
+                Font = new Font("Tahoma", 8F),
+                TextAlign = ContentAlignment.MiddleCenter,
+                AutoEllipsis = true
+            };
             _statuses[slot - 1] = status;
-            var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 42, FlowDirection = FlowDirection.RightToLeft, WrapContents = false };
-            buttons.Controls.Add(MakeButton("ورود / بازکردن", Color.FromArgb(38, 126, 201), (_, _) => Run(() => _manager.Open(slot))));
-            buttons.Controls.Add(MakeButton("بستن", Color.FromArgb(105, 121, 139), (_, _) => Run(() => _manager.Close(slot))));
-            card.Controls.Add(buttons);
+
+            var buttonsRow = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 29,
+                FlowDirection = FlowDirection.RightToLeft,
+                WrapContents = false,
+                BackColor = Color.White,
+                Padding = Padding.Empty,
+                Margin = Padding.Empty
+            };
+            buttonsRow.Controls.Add(MakeSlotButton("بازکردن", Color.FromArgb(38, 126, 201),
+                (_, _) => Run(() => _manager.Open(current))));
+            buttonsRow.Controls.Add(MakeSlotButton("بستن", Color.FromArgb(105, 121, 139),
+                (_, _) => Run(() => _manager.Close(current))));
+
+            card.Controls.Add(buttonsRow);
             card.Controls.Add(status);
             card.Controls.Add(title);
-            grid.Controls.Add(card, (slot - 1) % 4, (slot - 1) / 4);
+            _cards[slot - 1] = card;
         }
-        root.Controls.Add(grid, 0, 2);
+
+        LayoutProfileGrid();
         if (!_manager.IsChromeInstalled)
-            MessageBox.Show(this, "Google Chrome پیدا نشد. برای استفاده از این بخش ابتدا Chrome را نصب کنید.",
+            Shown += (_, _) => MessageBox.Show(this, "Google Chrome پیدا نشد. ابتدا Chrome را نصب کنید یا مسیر نصب استاندارد را بررسی کنید.",
                 "نیازمندی مرورگر", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    private void LayoutProfileGrid()
+    {
+        if (_grid.IsDisposed) return;
+        int availableWidth = Math.Max(360, _grid.ClientSize.Width);
+        int columns = availableWidth >= 1050 ? 5 : availableWidth >= 800 ? 4 : availableWidth >= 590 ? 3 : 2;
+        int rows = (int)Math.Ceiling(ChromeProfileManager.ProfileCount / (double)columns);
+
+        _grid.SuspendLayout();
+        _grid.Controls.Clear();
+        _grid.ColumnStyles.Clear();
+        _grid.RowStyles.Clear();
+        _grid.ColumnCount = columns;
+        _grid.RowCount = rows;
+
+        for (int col = 0; col < columns; col++)
+            _grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / columns));
+        for (int row = 0; row < rows; row++)
+            _grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100F / rows));
+
+        for (int index = 0; index < _cards.Length; index++)
+            _grid.Controls.Add(_cards[index], index % columns, index / columns);
+
+        _grid.ResumeLayout(true);
+        RefreshStatuses();
     }
 
     private void OpenAll()
     {
-        if (MessageBox.Show(this, "اجرای هم‌زمان ۲۰ پنجره Chrome ممکن است RAM زیادی مصرف کند. ادامه می‌دهید؟",
+        if (MessageBox.Show(this,
+            "اجرای هم‌زمان ۲۰ پنجره Chrome ممکن است RAM زیادی مصرف کند. بهتر است ابتدا مصرف حافظه را بررسی کنید. ادامه می‌دهید؟",
             "تأیید اجرای همه", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
-        Run(() => _manager.OpenAll());
+
+        IReadOnlyList<string> errors = _manager.OpenAll();
+        RefreshStatuses();
+        if (errors.Count > 0)
+            MessageBox.Show(this, "برخی پروفایل‌ها اجرا نشدند:\n" + string.Join("\n", errors),
+                "گزارش اجرا", MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
 
     private void CloseAll()
     {
-        if (MessageBox.Show(this, "درخواست بستن پنجره‌هایی که این برنامه اجرا کرده ارسال شود؟",
+        if (MessageBox.Show(this, "برای همه پروفایل‌هایی که برنامه اجرا کرده درخواست بستن ارسال شود؟",
             "تأیید بستن", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-        Run(_manager.CloseAll);
+        _manager.CloseAll();
+        RefreshStatuses();
+    }
+
+    private void ArrangeWindows()
+    {
+        int arranged = _manager.ArrangeWindows();
+        if (arranged == 0)
+            MessageBox.Show(this, "پنجره قابل‌شناسایی از میان پروفایل‌هایی که همین برنامه اجرا کرده پیدا نشد. ابتدا پروفایل‌ها را باز کنید.",
+                "چینش پنجره‌ها", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        else
+            _monitorStatus.Text = $"چینش {arranged} پنجره انجام شد";
+    }
+
+    private void OpenProfileFolder()
+    {
+        try
+        {
+            Directory.CreateDirectory(_manager.RootDirectory);
+            Process.Start(new ProcessStartInfo("explorer.exe", _manager.RootDirectory) { UseShellExecute = true });
+        }
+        catch (Exception ex) { ShowError(ex); }
     }
 
     private void Run(Action action)
@@ -92,28 +262,124 @@ public sealed class ChromeProfilesPanel : UserControl
             action();
             RefreshStatuses();
         }
+        catch (Exception ex) { ShowError(ex); }
+    }
+
+    private void MonitorTick()
+    {
+        try
+        {
+            if (_recoveryToggle.Checked)
+            {
+                IReadOnlyList<string> failures = _manager.RecoverUnexpectedExits();
+                if (failures.Count > 0)
+                    _monitorStatus.Text = "خطای بازیابی: " + string.Join("، ", failures.Take(2));
+            }
+
+            RefreshStatuses();
+            int running = Enumerable.Range(1, ChromeProfileManager.ProfileCount).Count(_manager.IsRunning);
+            _monitorStatus.Text = $"پایش فعال | {DateTime.Now:HH:mm:ss} | {running}/20 نشست فعال";
+        }
         catch (Exception ex)
         {
-            MessageBox.Show(this, ex.Message, "خطای مرورگر", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            _monitorStatus.Text = "خطا در پایش: " + ex.Message;
         }
     }
 
     private void RefreshStatuses()
     {
-        for (var i = 1; i <= ChromeProfileManager.ProfileCount; i++)
-            _statuses[i - 1].Text = _manager.IsRunning(i) ? "در حال اجرا" : "آماده اجرا";
+        for (int slot = 1; slot <= ChromeProfileManager.ProfileCount; slot++)
+        {
+            bool running = _manager.IsRunning(slot);
+            _statuses[slot - 1].Text = running ? "در حال اجرا" : "آماده اجرا";
+            _statuses[slot - 1].ForeColor = running
+                ? Color.FromArgb(28, 145, 105)
+                : Color.FromArgb(105, 121, 139);
+        }
     }
+
+    private void LoadOptions()
+    {
+        try
+        {
+            string path = OptionsPath;
+            if (!File.Exists(path)) return;
+            string[] values = File.ReadAllLines(path);
+            _changingOptions = true;
+            _monitorToggle.Checked = values.Length > 0 && values[0] == "1";
+            _recoveryToggle.Checked = values.Length > 1 && values[1] == "1";
+        }
+        catch { }
+        finally { _changingOptions = false; }
+        _monitorStatus.Text = _monitorToggle.Checked ? "پایش فعال | منتظر بررسی نخست" : "پایش خاموش است";
+    }
+
+    private void SaveOptions()
+    {
+        if (_changingOptions) return;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(OptionsPath)!);
+            File.WriteAllLines(OptionsPath, new[]
+            {
+                _monitorToggle.Checked ? "1" : "0",
+                _recoveryToggle.Checked ? "1" : "0"
+            });
+        }
+        catch (Exception ex) { _monitorStatus.Text = "ذخیره تنظیم پایش ناموفق بود: " + ex.Message; }
+
+        if (_monitorToggle.Checked)
+        {
+            _monitorTimer.Start();
+            _monitorStatus.Text = "پایش فعال | بررسی هر ۵ ثانیه";
+            MonitorTick();
+        }
+        else
+        {
+            _monitorTimer.Stop();
+            _monitorStatus.Text = "پایش خاموش است";
+        }
+    }
+
+    private static string OptionsPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "NetYarMohajer", "chrome-monitor.options");
+
+    private void ShowError(Exception ex) =>
+        MessageBox.Show(this, ex.Message, "خطای عملیات", MessageBoxButtons.OK, MessageBoxIcon.Error);
 
     private static Button MakeButton(string text, Color color, EventHandler click)
     {
         var button = new Button
         {
-            Text = text, AutoSize = true, Height = 34, FlatStyle = FlatStyle.Flat,
-            BackColor = color, ForeColor = Color.White, Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
-            Margin = new Padding(4), Padding = new Padding(8, 2, 8, 2), Cursor = Cursors.Hand
+            Text = text,
+            AutoSize = true,
+            Height = 31,
+            MinimumSize = new Size(78, 28),
+            FlatStyle = FlatStyle.Flat,
+            BackColor = color,
+            ForeColor = Color.White,
+            Font = new Font("Tahoma", 8F, FontStyle.Bold),
+            Margin = new Padding(3),
+            Padding = new Padding(7, 0, 7, 0),
+            Cursor = Cursors.Hand,
+            AutoEllipsis = true
         };
         button.FlatAppearance.BorderSize = 0;
         button.Click += click;
+        return button;
+    }
+
+    private static Button MakeSlotButton(string text, Color color, EventHandler click)
+    {
+        var button = MakeButton(text, color, click);
+        button.AutoSize = false;
+        button.Width = 67;
+        button.Height = 25;
+        button.MinimumSize = new Size(0, 25);
+        button.Font = new Font("Tahoma", 7.5F, FontStyle.Bold);
+        button.Margin = new Padding(2, 1, 2, 1);
+        button.Padding = new Padding(2);
         return button;
     }
 }
