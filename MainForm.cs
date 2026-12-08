@@ -67,11 +67,11 @@ public sealed class MainForm : Form
         Text = "NET YAR MOHAJER | نت‌یار مهاجر";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(1600, 980);
-        MinimumSize = new Size(1180, 760);
+        MinimumSize = new Size(1000, 660);
         WindowState = FormWindowState.Maximized;
         BackColor = Canvas;
         ForeColor = Ink;
-        Font = new Font("Segoe UI", 9.5F);
+        Font = ThemeManager.CreatePersianFont(9.5F);
         RightToLeft = RightToLeft.Yes;
 
         LoadLocalData();
@@ -82,6 +82,8 @@ public sealed class MainForm : Form
         RefreshDashboard();
         ShowPage("dashboard");
         ThemeManager.Apply(this);
+        SizeChanged += (_, _) => FitScrollablePageWidths();
+        FitScrollablePageWidths();
     }
 
     private void LoadLocalData()
@@ -424,7 +426,7 @@ public sealed class MainForm : Form
         var flow = (FlowLayoutPanel)root.Controls[0];
         flow.Controls.Add(PageHeading("مدیریت پرونده مشتریان", "ثبت و نگهداری اطلاعات متقاضیان با ذخیره‌سازی محلی رمزگذاری‌شده"));
 
-        var toolbar = CardPanel(1000, 76);
+        var toolbar = CardPanel(1000, 116);
         var bar = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = true, Padding = new Padding(8), BackColor = Color.White };
         bar.Controls.Add(MiniLabel("انتخاب پرونده"));
         _clientPicker.Width = 245;
@@ -436,6 +438,8 @@ public sealed class MainForm : Form
         AddActionButton(bar, "پرونده جدید", Color.FromArgb(91, 105, 118), NewClient);
         AddActionButton(bar, "ذخیره پرونده", Blue, SaveClient);
         AddActionButton(bar, "حذف پرونده", Red, DeleteClient);
+        AddActionButton(bar, "ورود از Excel / CSV", Color.FromArgb(115, 93, 168), ImportApplicantsFromFile);
+        AddActionButton(bar, "ورود از دفترچه یادداشت", Color.FromArgb(28, 145, 105), ImportApplicantsFromPaste);
         toolbar.Controls.Add(bar);
         flow.Controls.Add(toolbar);
 
@@ -491,6 +495,121 @@ public sealed class MainForm : Form
         });
         flow.Controls.Add(uploadNote);
         return root;
+    }
+
+    private void ImportApplicantsFromFile()
+    {
+        using var dialog = new OpenFileDialog
+        {
+            Title = "انتخاب فایل اطلاعات متقاضیان",
+            Filter = "فایل‌های پشتیبانی‌شده|*.xlsx;*.csv;*.tsv;*.txt|Excel Workbook (*.xlsx)|*.xlsx|CSV (*.csv)|*.csv|Tab-separated (*.tsv)|*.tsv|Text / Notepad (*.txt)|*.txt",
+            Multiselect = false,
+            CheckFileExists = true
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+
+        try
+        {
+            List<Dictionary<string, string>> records = ClientDataImportService.ReadFile(dialog.FileName);
+            ImportApplicantRecords(records);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "خواندن فایل انجام نشد:\n" + ex.Message,
+                "ورود اطلاعات", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private void ImportApplicantsFromPaste()
+    {
+        using var dialog = new PasteApplicantsDialog();
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+
+        try
+        {
+            List<Dictionary<string, string>> records = ClientDataImportService.ParseText(dialog.PastedText);
+            ImportApplicantRecords(records);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "خواندن متن انجام نشد:\n" + ex.Message,
+                "ورود از دفترچه یادداشت", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private void ImportApplicantRecords(List<Dictionary<string, string>> records)
+    {
+        List<ClientProfile> additions = records
+            .Where(fields => !string.IsNullOrWhiteSpace(fields.GetValueOrDefault("name")))
+            .Select(fields =>
+            {
+                var copy = new Dictionary<string, string>(fields, StringComparer.Ordinal);
+                string name = copy.GetValueOrDefault("name", "").Trim();
+                string surname = copy.GetValueOrDefault("surname", "").Trim();
+                return new ClientProfile
+                {
+                    Fields = copy,
+                    DisplayName = (name + " " + surname).Trim()
+                };
+            })
+            .ToList();
+
+        int skipped = records.Count - additions.Count;
+        if (additions.Count == 0)
+        {
+            MessageBox.Show(this,
+                "پرونده قابل‌ورود پیدا نشد. مطمئن شوید ستون «نام» وجود دارد و دست‌کم یک نام وارد شده است.",
+                "ورود اطلاعات", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        string confirmation =
+            $"{additions.Count} پرونده آماده ورود است." +
+            (skipped > 0 ? $"\n{skipped} ردیف به‌دلیل نداشتن نام متقاضی نادیده گرفته می‌شود." : "") +
+            "\n\nاطلاعات به فهرست پرونده‌ها اضافه و در حافظه محلی رمزگذاری‌شده ذخیره شود؟";
+
+        if (MessageBox.Show(this, confirmation, "تأیید ورود متقاضیان",
+            MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+
+        _clients.AddRange(additions);
+        try
+        {
+            ProfileStore.Save(ClientPath, _clients);
+            ClientProfile last = additions[^1];
+            _selectedClientId = last.Id;
+            RefreshClientPicker(last.Id);
+            RefreshDashboard();
+            SetStatus($"{additions.Count} پرونده جدید وارد و ذخیره شد.");
+            MessageBox.Show(this, $"{additions.Count} پرونده با موفقیت وارد شد." +
+                (skipped > 0 ? $"\nردیف‌های ردشده: {skipped}" : ""),
+                "ورود موفق", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            foreach (ClientProfile item in additions) _clients.Remove(item);
+            MessageBox.Show(this, "ذخیره پرونده‌های واردشده ناموفق بود:\n" + ex.Message,
+                "خطای ذخیره‌سازی", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void FitScrollablePageWidths()
+    {
+        if (IsDisposed || _pages.Count == 0) return;
+
+        foreach (Control page in _pages.Values)
+        {
+            Panel? scrollRoot = page.Controls.OfType<Panel>().FirstOrDefault(x => x.AutoScroll);
+            FlowLayoutPanel? flow = scrollRoot?.Controls.OfType<FlowLayoutPanel>().FirstOrDefault();
+            if (flow is null) continue;
+
+            int available = Math.Max(620, page.ClientSize.Width - 48);
+            flow.MaximumSize = new Size(available, 0);
+            flow.Width = available;
+
+            foreach (Control item in flow.Controls)
+                if (item.Width >= 600)
+                    item.Width = Math.Max(600, available - 8);
+        }
     }
 
     private TabPage BuildClientInputTab(string title, IEnumerable<(string Key, string Label, bool Multiline, string Hint)> definitions)
