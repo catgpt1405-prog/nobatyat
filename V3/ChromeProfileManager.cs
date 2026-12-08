@@ -1,17 +1,20 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
 
 namespace NetYarMohajer.V3;
 
 /// <summary>
-/// Manages twenty isolated Google Chrome user-data directories.
-/// Google credentials are entered only in Chrome's own sign-in UI and are never read by this app.
+/// Manages twenty isolated Chrome user-data directories. Google credentials stay inside Chrome.
+/// Process monitoring and recovery are best-effort while this desktop application remains open.
 /// </summary>
 public sealed class ChromeProfileManager
 {
     public const int ProfileCount = 20;
     private readonly string _rootDirectory;
     private readonly string _chromePath;
-    private readonly Dictionary<int, Process> _processes = new();
+    private readonly Process?[] _processes = new Process?[ProfileCount];
+    private readonly bool[] _desiredOpen = new bool[ProfileCount];
 
     public ChromeProfileManager()
     {
@@ -24,6 +27,8 @@ public sealed class ChromeProfileManager
 
     public string RootDirectory => _rootDirectory;
     public bool IsChromeInstalled => File.Exists(_chromePath);
+    public string ChromeExecutable => _chromePath;
+
     public string GetProfileDirectory(int slot)
     {
         ValidateSlot(slot);
@@ -33,7 +38,25 @@ public sealed class ChromeProfileManager
     public bool IsRunning(int slot)
     {
         ValidateSlot(slot);
-        return _processes.TryGetValue(slot, out var process) && !process.HasExited;
+        Process? process = _processes[slot - 1];
+        if (process is null) return false;
+
+        try
+        {
+            if (!process.HasExited) return true;
+        }
+        catch (InvalidOperationException) { }
+        catch (System.ComponentModel.Win32Exception) { }
+
+        process.Dispose();
+        _processes[slot - 1] = null;
+        return false;
+    }
+
+    public bool IsExpectedToRun(int slot)
+    {
+        ValidateSlot(slot);
+        return _desiredOpen[slot - 1];
     }
 
     public void Open(int slot, string? url = null)
@@ -44,11 +67,11 @@ public sealed class ChromeProfileManager
 
         if (IsRunning(slot))
         {
-            _processes[slot]!.Refresh();
+            _desiredOpen[slot - 1] = true;
             return;
         }
 
-        var profileDirectory = GetProfileDirectory(slot);
+        string profileDirectory = GetProfileDirectory(slot);
         Directory.CreateDirectory(profileDirectory);
         var start = new ProcessStartInfo
         {
@@ -60,35 +83,112 @@ public sealed class ChromeProfileManager
         start.ArgumentList.Add("--profile-directory=Default");
         start.ArgumentList.Add("--no-first-run");
         start.ArgumentList.Add("--new-window");
+        start.ArgumentList.Add("--no-default-browser-check");
         start.ArgumentList.Add(string.IsNullOrWhiteSpace(url) ? "https://accounts.google.com/" : url);
 
-        var process = Process.Start(start) ?? throw new InvalidOperationException("Chrome شروع نشد.");
-        _processes[slot] = process;
+        Process process = Process.Start(start) ?? throw new InvalidOperationException("Chrome شروع نشد.");
+        process.EnableRaisingEvents = true;
+        _processes[slot - 1]?.Dispose();
+        _processes[slot - 1] = process;
+        _desiredOpen[slot - 1] = true;
     }
 
-    public void OpenAll(string? url = null)
+    /// <summary>Attempts every profile and returns per-profile failures rather than stopping at the first error.</summary>
+    public IReadOnlyList<string> OpenAll(string? url = null)
     {
-        for (var slot = 1; slot <= ProfileCount; slot++)
-            Open(slot, url);
+        var errors = new List<string>();
+        for (int slot = 1; slot <= ProfileCount; slot++)
+        {
+            try { Open(slot, url); }
+            catch (Exception ex) { errors.Add($"مرورگر {slot:00}: {ex.Message}"); }
+        }
+        return errors;
     }
 
     public void Close(int slot)
     {
         ValidateSlot(slot);
-        if (!_processes.TryGetValue(slot, out var process) || process.HasExited)
-        {
-            _processes.Remove(slot);
-            return;
-        }
+        _desiredOpen[slot - 1] = false;
+        Process? process = _processes[slot - 1];
+        if (process is null) return;
 
-        // Request a graceful close; do not kill Chrome or unrelated user windows.
-        process.CloseMainWindow();
+        try
+        {
+            if (!process.HasExited)
+                process.CloseMainWindow(); // Graceful request only; never kill unrelated Chrome processes.
+            else
+            {
+                process.Dispose();
+                _processes[slot - 1] = null;
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            process.Dispose();
+            _processes[slot - 1] = null;
+        }
     }
 
     public void CloseAll()
     {
-        for (var slot = 1; slot <= ProfileCount; slot++)
-            Close(slot);
+        for (int slot = 1; slot <= ProfileCount; slot++) Close(slot);
+    }
+
+    /// <summary>Restarts only slots explicitly opened by the operator and only when recovery is enabled.</summary>
+    public IReadOnlyList<string> RecoverUnexpectedExits()
+    {
+        var errors = new List<string>();
+        for (int slot = 1; slot <= ProfileCount; slot++)
+        {
+            if (!_desiredOpen[slot - 1] || IsRunning(slot)) continue;
+            try { Open(slot); }
+            catch (Exception ex) { errors.Add($"مرورگر {slot:00}: {ex.Message}"); }
+        }
+        return errors;
+    }
+
+    /// <summary>
+    /// Tiles visible top-level windows owned by Chrome processes launched by this manager.
+    /// On Windows, this arranges up to twenty independent profile windows in a 5x4 layout.
+    /// </summary>
+    public int ArrangeWindows()
+    {
+        var processIds = new HashSet<uint>();
+        for (int slot = 1; slot <= ProfileCount; slot++)
+        {
+            if (!IsRunning(slot)) continue;
+            try { processIds.Add((uint)_processes[slot - 1]!.Id); }
+            catch (InvalidOperationException) { }
+        }
+        if (processIds.Count == 0) return 0;
+
+        var windows = new List<IntPtr>();
+        EnumWindows((handle, _) =>
+        {
+            if (!IsWindowVisible(handle) || GetWindowTextLength(handle) == 0) return true;
+            GetWindowThreadProcessId(handle, out uint processId);
+            if (processIds.Contains(processId)) windows.Add(handle);
+            return true;
+        }, IntPtr.Zero);
+
+        if (windows.Count == 0) return 0;
+        Rectangle area = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1280, 720);
+        int columns = Math.Min(5, windows.Count);
+        int rows = (int)Math.Ceiling(windows.Count / (double)columns);
+        int width = Math.Max(240, area.Width / columns);
+        int height = Math.Max(180, area.Height / rows);
+
+        for (int i = 0; i < windows.Count; i++)
+        {
+            int col = i % columns;
+            int row = i / columns;
+            int x = area.Left + col * width;
+            int y = area.Top + row * height;
+            int w = col == columns - 1 ? area.Right - x : width;
+            int h = row == rows - 1 ? area.Bottom - y : height;
+            SetWindowPos(windows[i], IntPtr.Zero, x, y, w, h, 0x0004 | 0x0040); // NOZORDER | SHOWWINDOW
+        }
+        return windows.Count;
     }
 
     private static void ValidateSlot(int slot)
@@ -99,7 +199,7 @@ public sealed class ChromeProfileManager
 
     private static string FindChromeExecutable()
     {
-        var candidates = new[]
+        string[] candidates =
         {
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Google", "Chrome", "Application", "chrome.exe"),
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Google", "Chrome", "Application", "chrome.exe"),
@@ -107,4 +207,21 @@ public sealed class ChromeProfileManager
         };
         return candidates.FirstOrDefault(File.Exists) ?? candidates[0];
     }
+
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowTextLength(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
 }
