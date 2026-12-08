@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Drawing.Text;
 using System.Text.Json;
 using System.Windows.Forms;
 
@@ -13,7 +14,12 @@ public static class ThemeManager
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "NetYarMohajer", "settings.json");
 
+    private static readonly string PersianFontFamily = FindPersianFontFamily();
+
     public static AppTheme Current { get; private set; } = Load();
+
+    public static Font CreatePersianFont(float size, FontStyle style = FontStyle.Regular) =>
+        new(PersianFontFamily, size, style, GraphicsUnit.Point);
 
     public static AppTheme Toggle()
     {
@@ -24,45 +30,77 @@ public static class ThemeManager
 
     public static void Apply(Control root, AppTheme? mode = null)
     {
-        var dark = (mode ?? Current) == AppTheme.Dark;
-        var surface = dark ? Color.FromArgb(30, 41, 55) : Color.FromArgb(255, 255, 255);
-        var canvas = dark ? Color.FromArgb(17, 25, 38) : Color.FromArgb(241, 245, 249);
-        var text = dark ? Color.FromArgb(232, 238, 245) : Color.FromArgb(30, 43, 58);
-        var muted = dark ? Color.FromArgb(169, 183, 199) : Color.FromArgb(105, 121, 139);
+        bool dark = (mode ?? Current) == AppTheme.Dark;
+        Color surface = dark ? Color.FromArgb(30, 41, 55) : Color.White;
+        Color canvas = dark ? Color.FromArgb(17, 25, 38) : Color.FromArgb(241, 245, 249);
+        Color text = dark ? Color.FromArgb(232, 238, 245) : Color.FromArgb(30, 43, 58);
+        Color muted = dark ? Color.FromArgb(169, 183, 199) : Color.FromArgb(105, 121, 139);
         ApplyRecursive(root, surface, canvas, text, muted, dark);
     }
 
     private static void ApplyRecursive(Control control, Color surface, Color canvas, Color text, Color muted, bool dark)
     {
-        if (control is Form || control is Panel || control is UserControl)
-            control.BackColor = control.Dock == DockStyle.Fill ? canvas : surface;
-        else if (control is TextBoxBase || control is ListControl || control is DateTimePicker)
+        if (!string.Equals(control.Font.Name, PersianFontFamily, StringComparison.OrdinalIgnoreCase))
+        {
+            control.Font = new Font(PersianFontFamily, control.Font.Size, control.Font.Style, GraphicsUnit.Point);
+        }
+
+        if (control is Form || control is UserControl || control is TabPage)
+            control.BackColor = canvas;
+        else if (control is TableLayoutPanel || control is FlowLayoutPanel)
+            control.BackColor = control.Parent is Form ? canvas : control.BackColor;
+
+        if (control is TextBoxBase || control is ComboBox || control is ListBox || control is DateTimePicker)
         {
             control.BackColor = surface;
             control.ForeColor = text;
         }
-        else if (control is Label)
-            control.ForeColor = control.Font.Bold ? text : muted;
+        else if (control is Label label)
+        {
+            label.ForeColor = label.Font.Bold ? text : muted;
+            label.AutoEllipsis = true;
+        }
         else if (control is DataGridView grid)
         {
             grid.BackgroundColor = canvas;
             grid.DefaultCellStyle.BackColor = surface;
             grid.DefaultCellStyle.ForeColor = text;
-            grid.ColumnHeadersDefaultCellStyle.BackColor = darkHeader(surface);
+            grid.ColumnHeadersDefaultCellStyle.BackColor = dark
+                ? Color.FromArgb(43, 57, 74)
+                : Color.FromArgb(226, 233, 241);
             grid.ColumnHeadersDefaultCellStyle.ForeColor = text;
+            grid.AlternatingRowsDefaultCellStyle.BackColor = dark
+                ? Color.FromArgb(37, 50, 66)
+                : Color.FromArgb(247, 249, 252);
         }
         else if (control is Button button)
         {
-            // Preserve semantic accent backgrounds and their intentionally chosen contrast colors.
-            if (button.FlatStyle != FlatStyle.Flat) button.BackColor = surface;
+            button.AutoEllipsis = true;
+        }
+        else if (control is Panel panel && panel.Dock == DockStyle.Fill)
+        {
+            panel.BackColor = surface;
         }
 
         foreach (Control child in control.Controls)
             ApplyRecursive(child, surface, canvas, text, muted, dark);
     }
 
-    private static Color darkHeader(Color surface) =>
-        surface.R < 60 ? Color.FromArgb(43, 57, 74) : Color.FromArgb(226, 233, 241);
+    private static string FindPersianFontFamily()
+    {
+        try
+        {
+            string[] preferred = { "Tahoma", "Vazirmatn", "Arial" };
+            var installed = new InstalledFontCollection().Families
+                .Select(x => x.Name)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            return preferred.FirstOrDefault(installed.Contains) ?? SystemFonts.MessageBoxFont.FontFamily.Name;
+        }
+        catch
+        {
+            return "Tahoma";
+        }
+    }
 
     private static AppTheme Load()
     {
@@ -71,7 +109,7 @@ public static class ThemeManager
             if (File.Exists(SettingsPath))
                 return JsonSerializer.Deserialize<ThemeSettings>(File.ReadAllText(SettingsPath))?.Mode ?? AppTheme.Light;
         }
-        catch { /* Invalid preferences fall back safely to the light theme. */ }
+        catch { }
         return AppTheme.Light;
     }
 
@@ -80,10 +118,10 @@ public static class ThemeManager
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
-            var temp = SettingsPath + ".tmp";
+            string temp = SettingsPath + ".tmp";
             File.WriteAllText(temp, JsonSerializer.Serialize(new ThemeSettings(Current)));
             File.Move(temp, SettingsPath, true);
         }
-        catch { /* Theme persistence must never prevent the application from starting. */ }
+        catch { }
     }
 }
