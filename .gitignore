@@ -1,0 +1,19 @@
+# .NET build outputs
+bin/
+obj/
+publish/
+.vs/
+
+# IDE and local settings
+*.user
+*.suo
+*.cache
+
+# Local customer records and temporary encrypted data
+clients.dat
+*.dat
+*.tmp
+
+# OS files
+Thumbs.db
+.DS_Store
