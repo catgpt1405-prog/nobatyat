@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Drawing;
+using Microsoft.Win32;
 
 namespace NetYarMohajer.V3;
 
@@ -15,6 +16,7 @@ public sealed class ChromeProfilesPanel : UserControl
     private readonly TableLayoutPanel _grid = new();
     private readonly CheckBox _monitorToggle = new();
     private readonly CheckBox _recoveryToggle = new();
+    private readonly CheckBox _startupToggle = new();
     private readonly Label _monitorStatus = new();
     private readonly System.Windows.Forms.Timer _monitorTimer = new() { Interval = 5000 };
 
@@ -44,7 +46,7 @@ public sealed class ChromeProfilesPanel : UserControl
             BackColor = BackColor
         };
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 47));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 78));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         Controls.Add(root);
 
@@ -93,6 +95,7 @@ public sealed class ChromeProfilesPanel : UserControl
         buttons.Controls.Add(MakeButton("بستن همه", Color.FromArgb(180, 66, 75), (_, _) => CloseAll()));
         buttons.Controls.Add(MakeButton("چینش پنجره‌ها", Color.FromArgb(28, 145, 105), (_, _) => ArrangeWindows()));
         buttons.Controls.Add(MakeButton("پوشه اطلاعات", Color.FromArgb(91, 105, 118), (_, _) => OpenProfileFolder()));
+        buttons.Controls.Add(MakeButton("انتخاب Chrome", Color.FromArgb(115, 93, 168), (_, _) => SelectChromeExecutable()));
         actionHost.Controls.Add(buttons, 0, 0);
 
         var options = new FlowLayoutPanel
@@ -114,6 +117,12 @@ public sealed class ChromeProfilesPanel : UserControl
         _recoveryToggle.Font = new Font("Tahoma", 8F);
         _recoveryToggle.CheckedChanged += (_, _) => SaveOptions();
         options.Controls.Add(_recoveryToggle);
+
+        _startupToggle.Text = "اجرای برنامه هنگام ورود به ویندوز";
+        _startupToggle.AutoSize = true;
+        _startupToggle.Font = new Font("Tahoma", 8F);
+        _startupToggle.CheckedChanged += (_, _) => SaveOptions();
+        options.Controls.Add(_startupToggle);
 
         _monitorStatus.AutoSize = true;
         _monitorStatus.ForeColor = Color.FromArgb(105, 121, 139);
@@ -246,6 +255,24 @@ public sealed class ChromeProfilesPanel : UserControl
             _monitorStatus.Text = $"چینش {arranged} پنجره انجام شد";
     }
 
+    private void SelectChromeExecutable()
+    {
+        using var dialog = new OpenFileDialog
+        {
+            Title = "انتخاب فایل اجرایی Google Chrome",
+            Filter = "Google Chrome (chrome.exe)|chrome.exe|Executable (*.exe)|*.exe",
+            CheckFileExists = true,
+            Multiselect = false
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        try
+        {
+            _manager.SetChromeExecutable(dialog.FileName);
+            _monitorStatus.Text = "مسیر Chrome ذخیره شد";
+        }
+        catch (Exception ex) { ShowError(ex); }
+    }
+
     private void OpenProfileFolder()
     {
         try
@@ -309,6 +336,7 @@ public sealed class ChromeProfilesPanel : UserControl
             _changingOptions = true;
             _monitorToggle.Checked = values.Length > 0 && values[0] == "1";
             _recoveryToggle.Checked = values.Length > 1 && values[1] == "1";
+            _startupToggle.Checked = IsStartupEnabled();
         }
         catch { }
         finally { _changingOptions = false; }
@@ -326,6 +354,7 @@ public sealed class ChromeProfilesPanel : UserControl
                 _monitorToggle.Checked ? "1" : "0",
                 _recoveryToggle.Checked ? "1" : "0"
             });
+            SetStartupEnabled(_startupToggle.Checked);
         }
         catch (Exception ex) { _monitorStatus.Text = "ذخیره تنظیم پایش ناموفق بود: " + ex.Message; }
 
@@ -339,6 +368,33 @@ public sealed class ChromeProfilesPanel : UserControl
         {
             _monitorTimer.Stop();
             _monitorStatus.Text = "پایش خاموش است";
+        }
+    }
+
+
+    private static bool IsStartupEnabled()
+    {
+        try
+        {
+            using RegistryKey? key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", false);
+            return key?.GetValue("NetYarMohajer") is not null;
+        }
+        catch { return false; }
+    }
+
+    private static void SetStartupEnabled(bool enabled)
+    {
+        using RegistryKey key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true)
+            ?? throw new InvalidOperationException("تنظیم شروع خودکار ویندوز در دسترس نیست.");
+
+        if (enabled)
+        {
+            string executable = Application.ExecutablePath;
+            key.SetValue("NetYarMohajer", "\"" + executable + "\"");
+        }
+        else
+        {
+            key.DeleteValue("NetYarMohajer", false);
         }
     }
 
