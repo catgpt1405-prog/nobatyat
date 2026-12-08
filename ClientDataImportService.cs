@@ -18,11 +18,18 @@ public static class ClientDataImportService
         return extension switch
         {
             ".xlsx" => RowsToRecords(ReadXlsx(path)),
-            ".csv" => ParseDelimitedText(File.ReadAllText(path, Encoding.UTF8), ','),
-            ".tsv" => ParseDelimitedText(File.ReadAllText(path, Encoding.UTF8), '\t'),
+            ".csv" => ReadDelimitedFile(path, ','),
+            ".tsv" => ReadDelimitedFile(path, '\t'),
             ".txt" => ParseText(File.ReadAllText(path, Encoding.UTF8)),
             _ => throw new NotSupportedException("فرمت فایل پشتیبانی نمی‌شود. از XLSX، CSV، TSV یا TXT استفاده کنید.")
         };
+    }
+
+    private static List<Dictionary<string, string>> ReadDelimitedFile(string path, char fallback)
+    {
+        string text = File.ReadAllText(path, Encoding.UTF8);
+        string firstLine = text.Replace("\r\n", "\n").Split('\n').FirstOrDefault() ?? "";
+        return ParseDelimitedText(text, DetectDelimiter(firstLine) ?? fallback);
     }
 
     public static List<Dictionary<string, string>> ParseText(string text)
@@ -89,7 +96,7 @@ public static class ClientDataImportService
             {
                 if (mapped[c].Length == 0) continue;
                 string value = rows[r][c].Trim();
-                if (value.Length > 0) record[mapped[c]] = NormalizeChoice(mapped[c], value);
+                if (value.Length > 0) record[mapped[c]] = NormalizeImportedValue(mapped[c], value);
             }
             if (record.Count > 0) result.Add(record);
         }
@@ -297,6 +304,19 @@ public static class ClientDataImportService
         Add("team_detail_label", "نوع سند خارجی", "نوع مدرک", "نوع سند", "document type");
         Add("foreign_document_number", "شماره سند خارجی", "شماره مدرک", "شماره سند", "document number");
         return result;
+    }
+
+    private static string NormalizeImportedValue(string key, string value)
+    {
+        if ((key is "date_of_birth" or "last_return_date_to_afghanistan") &&
+            double.TryParse(value, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out double serial) &&
+            serial > 1 && serial < 100000)
+        {
+            try { value = DateTime.FromOADate(serial).ToString("yyyy/MM/dd", System.Globalization.CultureInfo.InvariantCulture); }
+            catch (ArgumentException) { }
+        }
+        return NormalizeChoice(key, value);
     }
 
     private static string NormalizeChoice(string key, string value)
