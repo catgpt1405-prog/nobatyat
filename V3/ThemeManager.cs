@@ -15,6 +15,7 @@ public static class ThemeManager
         "NetYarMohajer", "settings.json");
 
     private static readonly string PersianFontFamily = FindPersianFontFamily();
+    private static readonly ToolTip OverflowToolTip = new() { ShowAlways = true, InitialDelay = 350 };
 
     public static AppTheme Current { get; private set; } = Load();
 
@@ -59,6 +60,7 @@ public static class ThemeManager
         {
             label.ForeColor = label.Font.Bold ? text : muted;
             label.AutoEllipsis = true;
+            OverflowToolTip.SetToolTip(label, label.Text);
         }
         else if (control is DataGridView grid)
         {
@@ -72,10 +74,14 @@ public static class ThemeManager
             grid.AlternatingRowsDefaultCellStyle.BackColor = dark
                 ? Color.FromArgb(37, 50, 66)
                 : Color.FromArgb(247, 249, 252);
+            grid.DefaultCellStyle.Font = control.Font;
+            grid.ColumnHeadersDefaultCellStyle.Font = new Font(PersianFontFamily, control.Font.Size, FontStyle.Bold);
+            grid.RowHeadersDefaultCellStyle.Font = control.Font;
         }
         else if (control is Button button)
         {
             button.AutoEllipsis = true;
+            OverflowToolTip.SetToolTip(button, button.Text);
         }
         else if (control is Panel panel && panel.Dock == DockStyle.Fill)
         {
