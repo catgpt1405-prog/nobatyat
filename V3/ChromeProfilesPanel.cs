@@ -43,8 +43,8 @@ public sealed class ChromeProfilesPanel : UserControl
             Padding = new Padding(7),
             BackColor = BackColor
         };
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 52));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 76));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 47));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         Controls.Add(root);
 
@@ -77,7 +77,7 @@ public sealed class ChromeProfilesPanel : UserControl
             RowCount = 2,
             BackColor = BackColor
         };
-        actionHost.RowStyles.Add(new RowStyle(SizeType.Absolute, 37));
+        actionHost.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
         actionHost.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
         var buttons = new FlowLayoutPanel
@@ -135,15 +135,15 @@ public sealed class ChromeProfilesPanel : UserControl
             var card = new Panel
             {
                 Dock = DockStyle.Fill,
-                Margin = new Padding(3),
-                Padding = new Padding(5),
+                Margin = new Padding(2),
+                Padding = new Padding(4),
                 BackColor = Color.White,
                 BorderStyle = BorderStyle.FixedSingle
             };
             var title = new Label
             {
                 Dock = DockStyle.Top,
-                Height = 23,
+                Height = 20,
                 Text = $"Chrome {slot:00}",
                 Font = new Font("Tahoma", 9F, FontStyle.Bold),
                 TextAlign = ContentAlignment.MiddleCenter,
@@ -152,7 +152,7 @@ public sealed class ChromeProfilesPanel : UserControl
             var status = new Label
             {
                 Dock = DockStyle.Top,
-                Height = 20,
+                Height = 17,
                 Text = "آماده اجرا",
                 ForeColor = Color.FromArgb(105, 121, 139),
                 Font = new Font("Tahoma", 8F),
@@ -164,7 +164,7 @@ public sealed class ChromeProfilesPanel : UserControl
             var buttonsRow = new FlowLayoutPanel
             {
                 Dock = DockStyle.Bottom,
-                Height = 29,
+                Height = 26,
                 FlowDirection = FlowDirection.RightToLeft,
                 WrapContents = false,
                 BackColor = Color.White,
@@ -193,7 +193,7 @@ public sealed class ChromeProfilesPanel : UserControl
     {
         if (_grid.IsDisposed) return;
         int availableWidth = Math.Max(360, _grid.ClientSize.Width);
-        int columns = availableWidth >= 1050 ? 5 : availableWidth >= 800 ? 4 : availableWidth >= 590 ? 3 : 2;
+        int columns = availableWidth >= 1120 ? 5 : availableWidth >= 650 ? 4 : availableWidth >= 450 ? 3 : 2;
         int rows = (int)Math.Ceiling(ChromeProfileManager.ProfileCount / (double)columns);
 
         _grid.SuspendLayout();
@@ -375,11 +375,11 @@ public sealed class ChromeProfilesPanel : UserControl
     {
         var button = MakeButton(text, color, click);
         button.AutoSize = false;
-        button.Width = 67;
-        button.Height = 25;
-        button.MinimumSize = new Size(0, 25);
+        button.Width = 62;
+        button.Height = 23;
+        button.MinimumSize = new Size(0, 23);
         button.Font = new Font("Tahoma", 7.5F, FontStyle.Bold);
-        button.Margin = new Padding(2, 1, 2, 1);
+        button.Margin = new Padding(1);
         button.Padding = new Padding(2);
         return button;
     }
