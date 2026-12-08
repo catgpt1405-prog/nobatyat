@@ -53,7 +53,7 @@ public static class ThemeManager
         }
         else if (control is Button button)
         {
-            button.ForeColor = text;
+            // Preserve semantic accent backgrounds and their intentionally chosen contrast colors.
             if (button.FlatStyle != FlatStyle.Flat) button.BackColor = surface;
         }
 
