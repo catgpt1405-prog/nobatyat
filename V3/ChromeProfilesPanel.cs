@@ -184,8 +184,9 @@ public sealed class ChromeProfilesPanel : UserControl
 
         LayoutProfileGrid();
         if (!_manager.IsChromeInstalled)
-            Shown += (_, _) => MessageBox.Show(this, "Google Chrome پیدا نشد. ابتدا Chrome را نصب کنید یا مسیر نصب استاندارد را بررسی کنید.",
-                "نیازمندی مرورگر", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            HandleCreated += (_, _) => BeginInvoke(new Action(() => MessageBox.Show(this,
+                "Google Chrome پیدا نشد. ابتدا Chrome را نصب کنید یا مسیر نصب استاندارد را بررسی کنید.",
+                "نیازمندی مرورگر", MessageBoxButtons.OK, MessageBoxIcon.Information)));
     }
 
     private void LayoutProfileGrid()
