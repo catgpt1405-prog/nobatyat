@@ -75,7 +75,7 @@ public sealed class ChromeProfilesPanel : UserControl
     {
         if (MessageBox.Show(this, "اجرای هم‌زمان ۲۰ پنجره Chrome ممکن است RAM زیادی مصرف کند. ادامه می‌دهید؟",
             "تأیید اجرای همه", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
-        Run(_manager.OpenAll);
+        Run(() => _manager.OpenAll());
     }
 
     private void CloseAll()
