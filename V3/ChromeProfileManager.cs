@@ -12,7 +12,7 @@ public sealed class ChromeProfileManager
 {
     public const int ProfileCount = 20;
     private readonly string _rootDirectory;
-    private readonly string _chromePath;
+    private string _chromePath;
     private readonly Process?[] _processes = new Process?[ProfileCount];
     private readonly bool[] _desiredOpen = new bool[ProfileCount];
 
@@ -21,13 +21,29 @@ public sealed class ChromeProfileManager
         _rootDirectory = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "NetYarMohajer", "ChromeProfiles");
-        _chromePath = FindChromeExecutable();
         Directory.CreateDirectory(_rootDirectory);
+        string? savedPath = null;
+        try { savedPath = File.ReadAllText(ChromePathFile).Trim(); } catch { }
+        _chromePath = !string.IsNullOrWhiteSpace(savedPath) && File.Exists(savedPath)
+            ? savedPath
+            : FindChromeExecutable();
+        LoadDesiredState();
     }
 
     public string RootDirectory => _rootDirectory;
     public bool IsChromeInstalled => File.Exists(_chromePath);
     public string ChromeExecutable => _chromePath;
+
+    public void SetChromeExecutable(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path) ||
+            !string.Equals(Path.GetFileName(path), "chrome.exe", StringComparison.OrdinalIgnoreCase))
+            throw new FileNotFoundException("فایل انتخاب‌شده باید chrome.exe باشد.");
+
+        _chromePath = Path.GetFullPath(path);
+        Directory.CreateDirectory(Path.GetDirectoryName(ChromePathFile)!);
+        File.WriteAllText(ChromePathFile, _chromePath);
+    }
 
     public string GetProfileDirectory(int slot)
     {
@@ -68,6 +84,7 @@ public sealed class ChromeProfileManager
         if (IsRunning(slot))
         {
             _desiredOpen[slot - 1] = true;
+            SaveDesiredState();
             return;
         }
 
@@ -91,6 +108,7 @@ public sealed class ChromeProfileManager
         _processes[slot - 1]?.Dispose();
         _processes[slot - 1] = process;
         _desiredOpen[slot - 1] = true;
+        SaveDesiredState();
     }
 
     /// <summary>Attempts every profile and returns per-profile failures rather than stopping at the first error.</summary>
@@ -109,6 +127,7 @@ public sealed class ChromeProfileManager
     {
         ValidateSlot(slot);
         _desiredOpen[slot - 1] = false;
+        SaveDesiredState();
         Process? process = _processes[slot - 1];
         if (process is null) return;
 
@@ -189,6 +208,37 @@ public sealed class ChromeProfileManager
             SetWindowPos(windows[i], IntPtr.Zero, x, y, w, h, 0x0004 | 0x0040); // NOZORDER | SHOWWINDOW
         }
         return windows.Count;
+    }
+
+
+    private static string ChromePathFile => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "NetYarMohajer", "chrome-path.txt");
+
+    private string DesiredStateFile => Path.Combine(_rootDirectory, "desired-profiles.txt");
+
+    private void LoadDesiredState()
+    {
+        try
+        {
+            if (!File.Exists(DesiredStateFile)) return;
+            foreach (string line in File.ReadAllLines(DesiredStateFile))
+                if (int.TryParse(line, out int slot) && slot is >= 1 and <= ProfileCount)
+                    _desiredOpen[slot - 1] = true;
+        }
+        catch { }
+    }
+
+    private void SaveDesiredState()
+    {
+        try
+        {
+            File.WriteAllLines(DesiredStateFile,
+                Enumerable.Range(1, ProfileCount)
+                    .Where(slot => _desiredOpen[slot - 1])
+                    .Select(slot => slot.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        }
+        catch { }
     }
 
     private static void ValidateSlot(int slot)
