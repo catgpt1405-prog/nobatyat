@@ -28,10 +28,10 @@ public static class ThemeManager
         var canvas = dark ? Color.FromArgb(17, 25, 38) : Color.FromArgb(241, 245, 249);
         var text = dark ? Color.FromArgb(232, 238, 245) : Color.FromArgb(30, 43, 58);
         var muted = dark ? Color.FromArgb(169, 183, 199) : Color.FromArgb(105, 121, 139);
-        ApplyRecursive(root, surface, canvas, text, muted);
+        ApplyRecursive(root, surface, canvas, text, muted, dark);
     }
 
-    private static void ApplyRecursive(Control control, Color surface, Color canvas, Color text, Color muted)
+    private static void ApplyRecursive(Control control, Color surface, Color canvas, Color text, Color muted, bool dark)
     {
         if (control is Form or Panel or TableLayoutPanel or FlowLayoutPanel or UserControl)
             control.BackColor = control.Dock == DockStyle.Fill ? canvas : surface;
@@ -57,7 +57,7 @@ public static class ThemeManager
         }
 
         foreach (Control child in control.Controls)
-            ApplyRecursive(child, surface, canvas, text, muted);
+            ApplyRecursive(child, surface, canvas, text, muted, dark);
     }
 
     private static Color darkHeader(Color surface) =>
