@@ -34,9 +34,9 @@ public static class ThemeManager
 
     private static void ApplyRecursive(Control control, Color surface, Color canvas, Color text, Color muted, bool dark)
     {
-        if (control is Form or Panel or TableLayoutPanel or FlowLayoutPanel or UserControl)
+        if (control is Form || control is Panel || control is UserControl)
             control.BackColor = control.Dock == DockStyle.Fill ? canvas : surface;
-        else if (control is TextBoxBase or ComboBox or DateTimePicker or ListControl)
+        else if (control is TextBoxBase || control is ListControl || control is DateTimePicker)
         {
             control.BackColor = surface;
             control.ForeColor = text;
