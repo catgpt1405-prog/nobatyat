@@ -45,7 +45,7 @@ public sealed class ChromeProfilesPanel : UserControl
             Padding = new Padding(7),
             BackColor = BackColor
         };
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 47));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 50));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 78));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         Controls.Add(root);
@@ -328,14 +328,15 @@ public sealed class ChromeProfilesPanel : UserControl
 
     private void LoadOptions()
     {
+        _changingOptions = true;
         try
         {
-            string path = OptionsPath;
-            if (!File.Exists(path)) return;
-            string[] values = File.ReadAllLines(path);
-            _changingOptions = true;
-            _monitorToggle.Checked = values.Length > 0 && values[0] == "1";
-            _recoveryToggle.Checked = values.Length > 1 && values[1] == "1";
+            if (File.Exists(OptionsPath))
+            {
+                string[] values = File.ReadAllLines(OptionsPath);
+                _monitorToggle.Checked = values.Length > 0 && values[0] == "1";
+                _recoveryToggle.Checked = values.Length > 1 && values[1] == "1";
+            }
             _startupToggle.Checked = IsStartupEnabled();
         }
         catch { }
