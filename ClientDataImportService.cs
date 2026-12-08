@@ -123,7 +123,7 @@ public static class ClientDataImportService
             {
                 if (mapped[c].Length == 0) continue;
                 string value = rows[r][c].Trim();
-                if (value.Length > 0) record[mapped[c]] = NormalizeChoice(mapped[c], value);
+                if (value.Length > 0) record[mapped[c]] = NormalizeImportedValue(mapped[c], value);
             }
             if (record.Count > 0) result.Add(record);
         }
