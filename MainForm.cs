@@ -1603,4 +1603,15 @@ public sealed class MainForm : Form
     }
 
     private void SetStatus(string text) => _statusLabel.Text = text;
+
+    private sealed class BrowserTabState
+    {
+        public int Index { get; set; }
+        public string Title { get; set; } = "";
+        public string Url { get; set; } = "about:blank";
+        public Button? Button { get; set; }
+        public WebView2? View { get; set; }
+        public bool Initializing { get; set; }
+        public bool Initialized { get; set; }
+    }
 }
