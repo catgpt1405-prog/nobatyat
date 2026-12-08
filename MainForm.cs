@@ -3,6 +3,7 @@ using System.Drawing;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Web.WebView2.WinForms;
+using NetYarMohajer.V3;
 
 namespace NetYarMohajer;
 
@@ -66,11 +67,11 @@ public sealed class MainForm : Form
         Text = "NET YAR MOHAJER | نت‌یار مهاجر";
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(1600, 980);
-        MinimumSize = new Size(1180, 760);
+        MinimumSize = new Size(1000, 660);
         WindowState = FormWindowState.Maximized;
         BackColor = Canvas;
         ForeColor = Ink;
-        Font = new Font("Segoe UI", 9.5F);
+        Font = ThemeManager.CreatePersianFont(9.5F);
         RightToLeft = RightToLeft.Yes;
 
         LoadLocalData();
@@ -80,6 +81,9 @@ public sealed class MainForm : Form
         RefreshAppointmentGrid();
         RefreshDashboard();
         ShowPage("dashboard");
+        ThemeManager.Apply(this);
+        SizeChanged += (_, _) => FitScrollablePageWidths();
+        FitScrollablePageWidths();
     }
 
     private void LoadLocalData()
@@ -138,6 +142,7 @@ public sealed class MainForm : Form
         RegisterPage("clients", BuildClientsPage());
         RegisterPage("appointments", BuildAppointmentsPage());
         RegisterPage("browser", BuildBrowserPage());
+        RegisterPage("chromeprofiles", new ChromeProfilesPanel());
         RegisterPage("reports", BuildReportsPage());
         RegisterPage("settings", BuildSettingsPage());
     }
@@ -209,13 +214,13 @@ public sealed class MainForm : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 8,
+            RowCount = 9,
             BackColor = Navy,
             Padding = Padding.Empty
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-        for (int i = 1; i < 7; i++) layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 51));
+        for (int i = 1; i < 8; i++) layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 51));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
         var sectionLabel = new Label
@@ -235,6 +240,7 @@ public sealed class MainForm : Form
         AddNavigation(layout, 4, "browser", "◎   مرورگر ۲۰ تب");
         AddNavigation(layout, 5, "reports", "▤   گزارش‌ها و خروجی");
         AddNavigation(layout, 6, "settings", "⚙   تنظیمات");
+        AddNavigation(layout, 7, "chromeprofiles", "🌐   ۲۰ پروفایل Chrome");
 
         var footer = new Label
         {
@@ -244,7 +250,7 @@ public sealed class MainForm : Form
             TextAlign = ContentAlignment.BottomCenter,
             Font = new Font("Segoe UI", 8.5F)
         };
-        layout.Controls.Add(footer, 0, 7);
+        layout.Controls.Add(footer, 0, 8);
         sidebar.Controls.Add(layout);
         return sidebar;
     }
@@ -309,6 +315,7 @@ public sealed class MainForm : Form
         "clients" => "پرونده مشتریان",
         "appointments" => "مدیریت نوبت‌ها",
         "browser" => "مرورگر چندتب",
+        "chromeprofiles" => "مدیریت ۲۰ پروفایل Chrome",
         "reports" => "گزارش‌ها و خروجی",
         "settings" => "تنظیمات",
         _ => key
@@ -419,7 +426,7 @@ public sealed class MainForm : Form
         var flow = (FlowLayoutPanel)root.Controls[0];
         flow.Controls.Add(PageHeading("مدیریت پرونده مشتریان", "ثبت و نگهداری اطلاعات متقاضیان با ذخیره‌سازی محلی رمزگذاری‌شده"));
 
-        var toolbar = CardPanel(1000, 76);
+        var toolbar = CardPanel(1000, 116);
         var bar = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = true, Padding = new Padding(8), BackColor = Color.White };
         bar.Controls.Add(MiniLabel("انتخاب پرونده"));
         _clientPicker.Width = 245;
@@ -431,6 +438,8 @@ public sealed class MainForm : Form
         AddActionButton(bar, "پرونده جدید", Color.FromArgb(91, 105, 118), NewClient);
         AddActionButton(bar, "ذخیره پرونده", Blue, SaveClient);
         AddActionButton(bar, "حذف پرونده", Red, DeleteClient);
+        AddActionButton(bar, "ورود از Excel / CSV", Color.FromArgb(115, 93, 168), ImportApplicantsFromFile);
+        AddActionButton(bar, "ورود از دفترچه یادداشت", Color.FromArgb(28, 145, 105), ImportApplicantsFromPaste);
         toolbar.Controls.Add(bar);
         flow.Controls.Add(toolbar);
 
@@ -486,6 +495,121 @@ public sealed class MainForm : Form
         });
         flow.Controls.Add(uploadNote);
         return root;
+    }
+
+    private void ImportApplicantsFromFile()
+    {
+        using var dialog = new OpenFileDialog
+        {
+            Title = "انتخاب فایل اطلاعات متقاضیان",
+            Filter = "فایل‌های پشتیبانی‌شده|*.xlsx;*.csv;*.tsv;*.txt|Excel Workbook (*.xlsx)|*.xlsx|CSV (*.csv)|*.csv|Tab-separated (*.tsv)|*.tsv|Text / Notepad (*.txt)|*.txt",
+            Multiselect = false,
+            CheckFileExists = true
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+
+        try
+        {
+            List<Dictionary<string, string>> records = ClientDataImportService.ReadFile(dialog.FileName);
+            ImportApplicantRecords(records);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "خواندن فایل انجام نشد:\n" + ex.Message,
+                "ورود اطلاعات", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private void ImportApplicantsFromPaste()
+    {
+        using var dialog = new PasteApplicantsDialog();
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+
+        try
+        {
+            List<Dictionary<string, string>> records = ClientDataImportService.ParseText(dialog.PastedText);
+            ImportApplicantRecords(records);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "خواندن متن انجام نشد:\n" + ex.Message,
+                "ورود از دفترچه یادداشت", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private void ImportApplicantRecords(List<Dictionary<string, string>> records)
+    {
+        List<ClientProfile> additions = records
+            .Where(fields => !string.IsNullOrWhiteSpace(fields.GetValueOrDefault("name")))
+            .Select(fields =>
+            {
+                var copy = new Dictionary<string, string>(fields, StringComparer.Ordinal);
+                string name = copy.GetValueOrDefault("name", "").Trim();
+                string surname = copy.GetValueOrDefault("surname", "").Trim();
+                return new ClientProfile
+                {
+                    Fields = copy,
+                    DisplayName = (name + " " + surname).Trim()
+                };
+            })
+            .ToList();
+
+        int skipped = records.Count - additions.Count;
+        if (additions.Count == 0)
+        {
+            MessageBox.Show(this,
+                "پرونده قابل‌ورود پیدا نشد. مطمئن شوید ستون «نام» وجود دارد و دست‌کم یک نام وارد شده است.",
+                "ورود اطلاعات", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        string confirmation =
+            $"{additions.Count} پرونده آماده ورود است." +
+            (skipped > 0 ? $"\n{skipped} ردیف به‌دلیل نداشتن نام متقاضی نادیده گرفته می‌شود." : "") +
+            "\n\nاطلاعات به فهرست پرونده‌ها اضافه و در حافظه محلی رمزگذاری‌شده ذخیره شود؟";
+
+        if (MessageBox.Show(this, confirmation, "تأیید ورود متقاضیان",
+            MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+
+        _clients.AddRange(additions);
+        try
+        {
+            ProfileStore.Save(ClientPath, _clients);
+            ClientProfile last = additions[^1];
+            _selectedClientId = last.Id;
+            RefreshClientPicker(last.Id);
+            RefreshDashboard();
+            SetStatus($"{additions.Count} پرونده جدید وارد و ذخیره شد.");
+            MessageBox.Show(this, $"{additions.Count} پرونده با موفقیت وارد شد." +
+                (skipped > 0 ? $"\nردیف‌های ردشده: {skipped}" : ""),
+                "ورود موفق", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            foreach (ClientProfile item in additions) _clients.Remove(item);
+            MessageBox.Show(this, "ذخیره پرونده‌های واردشده ناموفق بود:\n" + ex.Message,
+                "خطای ذخیره‌سازی", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void FitScrollablePageWidths()
+    {
+        if (IsDisposed || _pages.Count == 0) return;
+
+        foreach (Control page in _pages.Values)
+        {
+            Panel? scrollRoot = page.Controls.OfType<Panel>().FirstOrDefault(x => x.AutoScroll);
+            FlowLayoutPanel? flow = scrollRoot?.Controls.OfType<FlowLayoutPanel>().FirstOrDefault();
+            if (flow is null) continue;
+
+            int available = Math.Max(620, page.ClientSize.Width - 48);
+            flow.MaximumSize = new Size(available, 0);
+            flow.Width = available;
+
+            foreach (Control item in flow.Controls)
+                if (item.Width >= 600)
+                    item.Width = Math.Max(600, available - 8);
+        }
     }
 
     private TabPage BuildClientInputTab(string title, IEnumerable<(string Key, string Label, bool Multiline, string Hint)> definitions)
@@ -855,6 +979,20 @@ public sealed class MainForm : Form
         openSite.Click += (_, _) => { ShowPage("browser"); _ = NavigateActiveBrowserAsync(OfficialUrl); };
         system.Controls.Add(openSite);
         flow.Controls.Add(system);
+
+        var appearance = CardPanel(1000, 130);
+        appearance.Controls.Add(CardTitle("ظاهر برنامه", "تغییر پوسته روشن و تاریک؛ انتخاب شما ذخیره می‌شود"));
+        var themeButton = MakeButton(ThemeManager.Current == AppTheme.Dark ? "فعال‌سازی تم روشن" : "فعال‌سازی تم تاریک", Blue);
+        themeButton.Location = new Point(15, 68);
+        themeButton.Anchor = AnchorStyles.Left | AnchorStyles.Top;
+        themeButton.Click += (_, _) =>
+        {
+            var selected = ThemeManager.Toggle();
+            ThemeManager.Apply(this, selected);
+            themeButton.Text = selected == AppTheme.Dark ? "فعال‌سازی تم روشن" : "فعال‌سازی تم تاریک";
+        };
+        appearance.Controls.Add(themeButton);
+        flow.Controls.Add(appearance);
         return root;
     }
 
