@@ -861,10 +861,10 @@ public sealed class MainForm : Form
         system.Controls.Add(openSite);
         flow.Controls.Add(system);
 
-        var appearance = CardPanel(1000, 118);
+        var appearance = CardPanel(1000, 130);
         appearance.Controls.Add(CardTitle("ظاهر برنامه", "تغییر پوسته روشن و تاریک؛ انتخاب شما ذخیره می‌شود"));
         var themeButton = MakeButton(ThemeManager.Current == AppTheme.Dark ? "فعال‌سازی تم روشن" : "فعال‌سازی تم تاریک", Blue);
-        themeButton.Location = new Point(15, 12);
+        themeButton.Location = new Point(15, 68);
         themeButton.Anchor = AnchorStyles.Left | AnchorStyles.Top;
         themeButton.Click += (_, _) =>
         {
