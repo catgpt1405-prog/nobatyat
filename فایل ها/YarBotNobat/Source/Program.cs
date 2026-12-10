@@ -2243,8 +2243,7 @@ internal sealed class MainForm : Form
 
         try
         {
-            // Fixed delay requested by the user after the official Submit button is pressed.
-            await Task.Delay(1200);
+            // Launch immediately after the CAPTCHA modal is confirmed visible.
             StartScreenshotVbs(appSettings.ScreenshotVbsPath);
             screenshotHelperLaunchedForCurrentCaptcha = true;
             browserStatus.Text = "۱٫۲ ثانیه پس از کلیک روی دکمه رسمی، ابزار اسکرین‌شات اجرا شد.";
@@ -3322,23 +3321,10 @@ internal sealed class MainForm : Form
                 return 'INVALID_FIELDS:' + invalidNames.join(',');
               }
 
-              // Detect a CAPTCHA that is actually present in the current live page.
-              // No CAPTCHA is clicked, solved, spoofed, or bypassed by this code.
-              const captchaPresent = !!document.querySelector(
-                '.g-recaptcha, iframe[src*="recaptcha"], #g-recaptcha-response, script[src*="recaptcha"]'
-              );
-              const modal = document.getElementById('captchaModal');
+              // Click only the portal's official Submit button. CAPTCHA widgets may
+              // be inserted asynchronously by its handler, so detect them afterwards.
               button.click();
-
-              if (captchaPresent) {
-                const modalIsOpen = !!modal && getComputedStyle(modal).display !== 'none'
-                  && modal.getBoundingClientRect().width > 0;
-                return modalIsOpen ? 'CAPTCHA_OPEN_REQUESTED' : 'CAPTCHA_PRESENT_PAUSE';
-              }
-
-              // If the live page no longer contains a CAPTCHA, continue through
-              // the portal's own official button handler and monitor its response.
-              return 'SUBMIT_CLICKED_NO_CAPTCHA';
+              return 'SUBMIT_CLICKED_CHECK_CAPTCHA';
             })()
             """;
 
@@ -3348,13 +3334,52 @@ internal sealed class MainForm : Form
             string? result = JsonSerializer.Deserialize<string>(raw);
             switch (result)
             {
-                case "CAPTCHA_OPEN_REQUESTED":
-                    lastSubmitNeedsCaptcha = true;
+                case "SUBMIT_CLICKED_CHECK_CAPTCHA":
+                    // Give the portal time to create/show its CAPTCHA modal after
+                    // the official click, then launch the user's notification script.
+                    bool captchaVisible = false;
+                    const string captchaVisibilityScript = """
+                        (() => {
+                          const visible = el => !!el
+                            && getComputedStyle(el).display !== 'none'
+                            && getComputedStyle(el).visibility !== 'hidden'
+                            && el.getBoundingClientRect().width > 0
+                            && el.getBoundingClientRect().height > 0;
+                          const modal = document.getElementById('captchaModal');
+                          if (visible(modal)) return 'VISIBLE';
+                          const widget = document.querySelector(
+                            '.g-recaptcha, iframe[src*="recaptcha"], #g-recaptcha-response'
+                          );
+                          return visible(widget) ? 'VISIBLE' : 'WAIT';
+                        })()
+                        """;
+                    for (int attempt = 0; attempt < 60; attempt++)
+                    {
+                        await Task.Delay(150);
+                        string visibilityRaw = await browser.CoreWebView2.ExecuteScriptAsync(captchaVisibilityScript);
+                        if (JsonSerializer.Deserialize<string>(visibilityRaw) == "VISIBLE")
+                        {
+                            captchaVisible = true;
+                            break;
+                        }
+                    }
+
+                    if (captchaVisible)
+                    {
+                        lastSubmitNeedsCaptcha = true;
+                        screenshotHelperLaunchedForCurrentCaptcha = false;
+                        submissionFlowOpenedUtc = DateTime.UtcNow;
+                        browserStatus.Text = "پنجره CAPTCHA باز شد؛ اعلان در حال اجراست.";
+                        LocalData.Log("تأیید امنیتی", "پنجره CAPTCHA پس از کلیک رسمی شناسایی شد.");
+                        await RunScreenshotHelperForCaptchaAsync();
+                        return true;
+                    }
+
+                    lastSubmitNeedsCaptcha = false;
                     screenshotHelperLaunchedForCurrentCaptcha = false;
                     submissionFlowOpenedUtc = DateTime.UtcNow;
-                    browserStatus.Text = "دکمه رسمی Submit زده شد؛ CAPTCHA فعال است و نیاز به تأیید معتبر دارد.";
-                    LocalData.Log("تأیید امنیتی", "کلیک رسمی #submitAppointment انجام شد؛ CAPTCHA فعال است و برنامه منتظر تأیید معتبر است.");
-                    await RunScreenshotHelperForCaptchaAsync();
+                    browserStatus.Text = "پس از کلیک رسمی، پنجره CAPTCHA شناسایی نشد؛ نتیجه سامانه پایش می‌شود.";
+                    LocalData.Log("ارسال رسمی", "پس از کلیک رسمی، CAPTCHA طی ۹ ثانیه ظاهر نشد؛ نتیجه سامانه پایش می‌شود.");
                     return true;
                 case "SUBMIT_CLICKED_NO_CAPTCHA":
                     lastSubmitNeedsCaptcha = false;
