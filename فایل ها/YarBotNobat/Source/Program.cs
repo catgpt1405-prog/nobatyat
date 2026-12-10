@@ -2130,16 +2130,18 @@ internal sealed class MainForm : Form
 
     private static void StartScreenshotVbs(string path)
     {
-        if (string.IsNullOrWhiteSpace(path))
-            throw new InvalidOperationException("مسیر فایل Run.vbs تنظیم نشده است.");
-        path = Path.GetFullPath(path);
-        if (!File.Exists(path)) throw new FileNotFoundException("فایل Run.vbs پیدا نشد.", path);
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            throw new FileNotFoundException("فایل اعلان Run.vbs پیدا نشد.", path);
+
         if (!string.Equals(Path.GetExtension(path), ".vbs", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("فایل انتخاب‌شده باید پسوند .vbs داشته باشد.");
 
-        // The user explicitly requested the visible Windows Run dialog workflow:
-        // Win+R -> enter the selected VBS path -> Enter.
-        OpenWindowsRunDialogAndExecute(path);
+        Process.Start(new ProcessStartInfo
+        {
+            FileName = "wscript.exe",
+            ArgumentList = { Path.GetFullPath(path) },
+            UseShellExecute = true
+        });
     }
 
     private static void OpenWindowsRunDialogAndExecute(string filePath)
@@ -3360,7 +3362,6 @@ internal sealed class MainForm : Form
                     submissionFlowOpenedUtc = DateTime.UtcNow;
                     browserStatus.Text = "CAPTCHA در صفحه جاری شناسایی نشد؛ دکمه رسمی سامانه اجرا شد و نتیجه پایش می‌شود.";
                     LocalData.Log("ارسال رسمی", "در صفحه جاری نشانه CAPTCHA وجود نداشت؛ دکمه رسمی Submit اجرا شد و نتیجه سامانه پایش می‌شود.");
-                    await RunScreenshotHelperForCaptchaAsync();
                     return true;
                 case "CAPTCHA_PRESENT_PAUSE":
                     lastSubmitNeedsCaptcha = true;
