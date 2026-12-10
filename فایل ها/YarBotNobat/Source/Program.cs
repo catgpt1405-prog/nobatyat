@@ -63,6 +63,7 @@ internal sealed class ApplicantProfile
     public int AttemptCount { get; set; }
     public string LastAttemptAt { get; set; } = "";
     public string LastError { get; set; } = "";
+    public string LastErrorScreenshotPath { get; set; } = "";
     public string LastResult { get; set; } = "";
     public string Note { get; set; } = "";
     public string Get(string name) => Values.TryGetValue(name, out string? value) ? value : "";
@@ -1034,6 +1035,7 @@ internal sealed class ProfileEditorForm : Form
             AttemptCount = source.AttemptCount,
             LastAttemptAt = source.LastAttemptAt,
             LastError = source.LastError,
+            LastErrorScreenshotPath = source.LastErrorScreenshotPath,
             LastResult = source.LastResult,
             Note = source.Note
         };
@@ -1905,6 +1907,7 @@ internal sealed class MainForm : Form
         actions.Controls.Add(MakeButton("انتخاب از فهرست پرونده‌ها", false, 185, (_, _) => ShowPage("applicants")));
         actions.Controls.Add(MakeButton("تکمیل پرونده بعدی", true, 160, async (_, _) => await ProcessNextQueuedAsync()));
         actions.Controls.Add(MakeButton("نیازمند بررسی", false, 130, (_, _) => SetSelectedStatus("نیازمند بررسی")));
+        actions.Controls.Add(MakeButton("تصویر خطای پرونده", false, 155, (_, _) => OpenSelectedErrorScreenshot()));
         info.Controls.Add(actions);
         info.Resize += (_, _) =>
         {
@@ -2560,6 +2563,67 @@ internal sealed class MainForm : Form
         LocalData.SaveProfiles(all);
     }
 
+    private async Task CaptureErrorScreenshotAsync(ApplicantProfile profile, string error)
+    {
+        if (browser.CoreWebView2 == null)
+        {
+            LocalData.Log("گزارش خطا", $"مرورگر برای گرفتن تصویر خطای پرونده {profile.Id} آماده نبود.");
+            return;
+        }
+
+        try
+        {
+            string root = Path.Combine(LocalData.RootFolder, "ErrorReports", DateTime.Now.ToString("yyyyMMdd"));
+            Directory.CreateDirectory(root);
+            string safeName = string.Join("_", new[] { profile.Get("name"), profile.Get("surname") }.Where(x => !string.IsNullOrWhiteSpace(x)));
+            foreach (char invalid in Path.GetInvalidFileNameChars()) safeName = safeName.Replace(invalid, '_');
+            if (string.IsNullOrWhiteSpace(safeName)) safeName = "Applicant";
+            string folder = Path.Combine(root, $"{safeName}_{profile.Id:N}_{DateTime.Now:HHmmssfff}");
+            Directory.CreateDirectory(folder);
+
+            string imagePath = Path.Combine(folder, "error.png");
+            await using (var stream = new FileStream(imagePath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
+
+            var metadata = new
+            {
+                ProfileId = profile.Id,
+                Name = profile.Get("name"),
+                Surname = profile.Get("surname"),
+                Phone = profile.Get("phone_number"),
+                DocumentNumber = profile.Get("foreign_document_number"),
+                CapturedAt = DateTime.Now.ToString("O"),
+                Error = error,
+                PageUrl = browser.Source?.ToString() ?? "",
+                ScreenshotFile = "error.png"
+            };
+            byte[] plainMetadata = JsonSerializer.SerializeToUtf8Bytes(metadata, new JsonSerializerOptions { WriteIndented = true });
+            byte[] protectedMetadata = ProtectedData.Protect(plainMetadata, null, DataProtectionScope.CurrentUser);
+            await File.WriteAllBytesAsync(Path.Combine(folder, "error-details.dat"), protectedMetadata);
+
+            profile.LastErrorScreenshotPath = imagePath;
+            SaveProfileObject(profile);
+            LocalData.Log("گزارش خطا", $"تصویر خطای پرونده {profile.Get("name")} ذخیره شد: {imagePath}");
+        }
+        catch (Exception ex)
+        {
+            LocalData.Log("خطا", $"ذخیره تصویر خطای پرونده {profile.Id} ناموفق بود: {ex.Message}");
+        }
+    }
+
+    private void OpenSelectedErrorScreenshot()
+    {
+        Guid? id = SelectedProfileId(queueGrid);
+        if (!id.HasValue) { MessageBox.Show("ابتدا پرونده موردنظر را در صف انتخاب کنید."); return; }
+        ApplicantProfile? profile = LocalData.LoadProfiles().FirstOrDefault(x => x.Id == id.Value);
+        if (profile == null || string.IsNullOrWhiteSpace(profile.LastErrorScreenshotPath) || !File.Exists(profile.LastErrorScreenshotPath))
+        {
+            MessageBox.Show("برای این پرونده تصویر خطای ذخیره‌شده‌ای پیدا نشد.");
+            return;
+        }
+        Process.Start(new ProcessStartInfo(profile.LastErrorScreenshotPath) { UseShellExecute = true });
+    }
+
     private void ReloadQueue()
     {
         var rows = LocalData.LoadProfiles().Where(p => p.Status is "در صف" or "در انتظار" or "در انتظار ظرفیت" or "در حال تکمیل" or "آماده تأیید" or "نیازمند بررسی")
@@ -2851,6 +2915,7 @@ internal sealed class MainForm : Form
                     failed.LastError = ShortError(ex.Message);
                     failed.LastResult = "خطا در آماده‌سازی؛ پرونده بعدی در صف بررسی می‌شود.";
                     SaveProfileObject(failed);
+                    await CaptureErrorScreenshotAsync(failed, failed.LastError);
                 }
                 SetActiveApplicant(null);
                 ReloadQueue(); ReloadProfiles();
@@ -2903,6 +2968,7 @@ internal sealed class MainForm : Form
             ? "سامانه خطا برگرداند؛ پرونده ثبت نشد و به بررسی منتقل شد."
             : "نتیجه ارسال مبهم است؛ برای جلوگیری از ثبت تکراری، پرونده به بررسی منتقل شد.";
         SaveProfileObject(profile);
+        await CaptureErrorScreenshotAsync(profile, profile.LastError);
         SetActiveApplicant(null);
         submissionFlowOpenedUtc = DateTime.MinValue;
         LocalData.Log("پایش نتیجه", $"نتیجه قطعی برای پرونده {profile.Get("name")} طی ۳۰ ثانیه دریافت نشد؛ جزئیات ذخیره و پرونده از صف فعال خارج شد.");
@@ -2976,6 +3042,7 @@ internal sealed class MainForm : Form
             ? "سامانه پیام خطا برگرداند؛ پرونده برای جلوگیری از ثبت تکراری به بررسی منتقل شد."
             : "پاسخ قطعی/رسید دریافت نشد؛ پرونده برای جلوگیری از ثبت تکراری به بررسی منتقل شد.";
         SaveProfileObject(profile);
+        await CaptureErrorScreenshotAsync(profile, profile.LastError);
         SetActiveApplicant(null);
         submissionFlowOpenedUtc = DateTime.MinValue;
         LocalData.Log("خطای ثبت", $"نتیجه پرونده {profile.Get("name")} رسید موفق نبود؛ شرح پاسخ ذخیره شد و پرونده بعدی در صف بررسی می‌شود.");
@@ -3196,6 +3263,7 @@ internal sealed class MainForm : Form
                         profile.LastError = ShortError("اطلاعات و فایل منتقل شدند، اما دکمه رسمی Submit یا پنجره CAPTCHA باز نشد. " + browserStatus.Text);
                         profile.LastResult = "کلیک رسمی فرم ناموفق بود؛ پرونده برای بررسی دستی متوقف شد.";
                         SaveProfileObject(profile);
+                        await CaptureErrorScreenshotAsync(profile, profile.LastError);
                         SetActiveApplicant(null);
                         LocalData.Log("خطای دکمه نهایی", $"کلیک روی #submitAppointment برای پرونده {profile.Get("name")} موفق نبود.");
                     }
@@ -3205,6 +3273,7 @@ internal sealed class MainForm : Form
             {
                 profile.Status = "نیازمند بررسی";
                 SaveProfileObject(profile);
+                await CaptureErrorScreenshotAsync(profile, profile.LastError);
                 SetActiveApplicant(null);
                 LocalData.Log("صف", $"پرونده {profile.Get("name")} به دلیل نقص اطلاعات یا فایل به بررسی دستی منتقل شد.");
             }
@@ -3250,6 +3319,7 @@ internal sealed class MainForm : Form
             profile.LastError = ShortError(ex.Message);
             profile.LastResult = "خطا هنگام تکمیل فرم؛ پرونده بعدی در چرخه صف بررسی می‌شود.";
             SaveProfileObject(profile);
+            await CaptureErrorScreenshotAsync(profile, profile.LastError);
             SetActiveApplicant(null);
             browserStatus.Text = "تکمیل پرونده ناموفق بود؛ پرونده به بررسی دستی منتقل شد.";
             ReloadQueue(); ReloadProfiles();
@@ -3522,6 +3592,7 @@ internal sealed class MainForm : Form
                     failed.LastError = "خطای بارگذاری/ارسال صفحه: " + e.WebErrorStatus;
                     failed.LastResult = "نتیجه ارسال نامشخص؛ برای جلوگیری از ارسال تکراری بررسی لازم است.";
                     SaveProfileObject(failed);
+                    await CaptureErrorScreenshotAsync(failed, failed.LastError);
                     LocalData.Log("خطای ثبت", $"خطای ناوبری برای پرونده {failed.Get("name")}: {e.WebErrorStatus}");
                 }
                 SetActiveApplicant(null);
