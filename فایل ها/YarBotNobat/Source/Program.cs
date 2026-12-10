@@ -2130,18 +2130,30 @@ internal sealed class MainForm : Form
 
     private static void StartScreenshotVbs(string path)
     {
+        path = path?.Trim().Trim('"') ?? string.Empty;
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-            throw new FileNotFoundException("فایل اعلان Run.vbs پیدا نشد.", path);
+            throw new FileNotFoundException("فایل اعلان Run.vbs پیدا نشد. مسیر انتخاب‌شده را بررسی کنید.", path);
 
         if (!string.Equals(Path.GetExtension(path), ".vbs", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("فایل انتخاب‌شده باید پسوند .vbs داشته باشد.");
 
-        Process.Start(new ProcessStartInfo
+        string fullPath = Path.GetFullPath(path);
+        string wscriptPath = Path.Combine(Environment.SystemDirectory, "wscript.exe");
+        if (!File.Exists(wscriptPath))
+            throw new FileNotFoundException("Windows Script Host (wscript.exe) در پوشه ویندوز پیدا نشد.", wscriptPath);
+
+        var startInfo = new ProcessStartInfo
         {
-            FileName = "wscript.exe",
-            ArgumentList = { Path.GetFullPath(path) },
-            UseShellExecute = true
-        });
+            FileName = wscriptPath,
+            UseShellExecute = false,
+            CreateNoWindow = false,
+            WindowStyle = ProcessWindowStyle.Normal,
+            WorkingDirectory = Path.GetDirectoryName(fullPath) ?? Environment.SystemDirectory
+        };
+        startInfo.ArgumentList.Add(fullPath);
+
+        Process.Start(startInfo)
+            ?? throw new InvalidOperationException("ویندوز نتوانست فرایند اجرای فایل VBS را شروع کند.");
     }
 
     private static void OpenWindowsRunDialogAndExecute(string filePath)
