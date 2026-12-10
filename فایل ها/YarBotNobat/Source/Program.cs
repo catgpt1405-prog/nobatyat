@@ -2152,8 +2152,9 @@ internal sealed class MainForm : Form
         };
         startInfo.ArgumentList.Add(fullPath);
 
-        Process.Start(startInfo)
-            ?? throw new InvalidOperationException("ویندوز نتوانست فرایند اجرای فایل VBS را شروع کند.");
+        Process? process = Process.Start(startInfo);
+        if (process is null)
+            throw new InvalidOperationException("ویندوز نتوانست فرایند اجرای فایل VBS را شروع کند.");
     }
 
     private static void OpenWindowsRunDialogAndExecute(string filePath)
