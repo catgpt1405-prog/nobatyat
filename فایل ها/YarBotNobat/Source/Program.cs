@@ -3335,6 +3335,7 @@ internal sealed class MainForm : Form
             switch (result)
             {
                 case "SUBMIT_CLICKED_CHECK_CAPTCHA":
+                {
                     // Give the portal time to create/show its CAPTCHA modal after
                     // the official click, then launch the user's notification script.
                     bool captchaVisible = false;
@@ -3381,6 +3382,7 @@ internal sealed class MainForm : Form
                     browserStatus.Text = "پس از کلیک رسمی، پنجره CAPTCHA شناسایی نشد؛ نتیجه سامانه پایش می‌شود.";
                     LocalData.Log("ارسال رسمی", "پس از کلیک رسمی، CAPTCHA طی ۹ ثانیه ظاهر نشد؛ نتیجه سامانه پایش می‌شود.");
                     return true;
+                }
                 case "SUBMIT_CLICKED_NO_CAPTCHA":
                     lastSubmitNeedsCaptcha = false;
                     screenshotHelperLaunchedForCurrentCaptcha = false;
