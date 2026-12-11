@@ -2824,14 +2824,13 @@ internal sealed class MainForm : Form
                         SaveProfileObject(next);
                         SetActiveApplicant(next.Id);
                         activeWaitingCapacity = next;
+                        LocalData.Log("پایش ظرفیت", $"پیام تکمیل ظرفیت شناسایی شد؛ پرونده {next.Get("name")} تا بازشدن ظرفیت حفظ شد.");
                     }
                     queueRuntimeLabel.Text = $"● ظرفیت تکمیل است؛ بررسی هر ۲ ثانیه ({unavailableCheckCount}/{RefreshAfterAvailabilityChecks})";
-                    LocalData.Log("پایش ظرفیت", $"پیام تکمیل ظرفیت تشخیص داده شد؛ بررسی {unavailableCheckCount}/{RefreshAfterAvailabilityChecks}. پرونده {next.Get("name")} حفظ شد.");
                 }
                 else
                 {
                     queueRuntimeLabel.Text = $"● فرم هنوز آماده نیست؛ بررسی هر ۲ ثانیه ({unavailableCheckCount}/{RefreshAfterAvailabilityChecks})";
-                    LocalData.Log("پایش سامانه", $"فرم رسمی هنوز آماده نیست؛ بررسی {unavailableCheckCount}/{RefreshAfterAvailabilityChecks}.");
                 }
 
                 if (unavailableCheckCount >= RefreshAfterAvailabilityChecks)
