@@ -397,8 +397,7 @@ internal static class ExcelApplicantService
                 13 => 21, 14 => 25, 15 => 13, 16 => 34, 17 => 16, 18 => 16, 19 => 18, 20 => 24,
                 21 => 34, 22 => 15, 23 => 26, 24 => 30, 25 => 22, 26 => 42, 27 => 36, 28 => 20,
                 _ => 19
-            };
-            int style = i == 5 ? 8 : i == 13 ? 7 : 4;            cols.Add(new XElement(MainNs + "col", new XAttribute("min", i + 1), new XAttribute("max", i + 1), new XAttribute("width", width.ToString(CultureInfo.InvariantCulture)), new XAttribute("customWidth", "1"), new XAttribute("style", style)));
+            };            int style = i == 5 ? 8 : i == 13 ? 7 : 4;            cols.Add(new XElement(MainNs + "col", new XAttribute("min", i + 1), new XAttribute("max", i + 1), new XAttribute("width", width.ToString(CultureInfo.InvariantCulture)), new XAttribute("customWidth", "1"), new XAttribute("style", style)));
         }
 
         var validations = new List<XElement>();
@@ -797,8 +796,7 @@ internal static class ExcelApplicantService
         return value;
     }
 
-    private static string NormalizeDigits(string value)    {
-        const string persian = "۰۱۲۳۴۵۶۷۸۹";
+    private static string NormalizeDigits(string value)    {        const string persian = "۰۱۲۳۴۵۶۷۸۹";
         const string arabic = "٠١٢٣٤٥٦٧٨٩";
         var result = new StringBuilder(value.Length);
         foreach (char c in value)
@@ -1197,8 +1195,7 @@ internal sealed class ProfileEditorForm : Form
         statusBox.FlatStyle = FlatStyle.Flat;
         statusBox.Margin = new Padding(6, 5, 6, 5);
         AddRow(table, "وضعیت پرونده", statusBox);
-        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(2), WrapContents = false };
-        var save = StyledButton("ذخیره پرونده", true, 150);
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(2), WrapContents = false };        var save = StyledButton("ذخیره پرونده", true, 150);
         save.DialogResult = DialogResult.OK;
         save.Click += (_, _) =>
         {
@@ -1597,8 +1594,7 @@ internal sealed class MainForm : Form
         Shown += async (_, _) =>
         {
             KeepWindowsAwake();
-            ShowPage("browser");
-            await InitializeBrowserAsync();
+            ShowPage("browser");            await InitializeBrowserAsync();
             if (startHidden) Hide();
         };
         FormClosing += OnFormClosing;
@@ -1945,7 +1941,7 @@ internal sealed class MainForm : Form
             selector.BeginUpdate();
             selector.Items.Clear();
             foreach (ApplicantProfile profile in profiles
-                .Where(p => p.AssignedBrowserSlot < 0 || p.AssignedBrowserSlot == slotIndex)
+                .Where(p => p.Status != "رسید ذخیره شد" && (p.AssignedBrowserSlot < 0 || p.AssignedBrowserSlot == slotIndex))
                 .OrderBy(p => p.Get("name"), StringComparer.CurrentCultureIgnoreCase))
             {
                 var choice = new BrowserApplicantChoice(profile.Id,
@@ -1997,8 +1993,7 @@ internal sealed class MainForm : Form
         AddGridColumn(queueGrid, "Place", "محل", 14);
         AddGridColumn(queueGrid, "Status", "وضعیت", 13);
         AddGridColumn(queueGrid, "Note", "یادداشت", 18);
-        AddGridColumn(queueGrid, "Error", "آخرین خطا / نتیجه", 24);
-        page.Controls.Add(queueGrid, 0, 1);
+        AddGridColumn(queueGrid, "Error", "آخرین خطا / نتیجه", 24);        page.Controls.Add(queueGrid, 0, 1);
         page.Controls.Add(new Label { Text = "هر بار فقط یک پرونده در یک نشست مرورگر پردازش می‌شود. پس از خطای پرونده، علت در پرونده ثبت و مورد بعدی آماده می‌شود. در صورت پیام تکمیل ظرفیت، همان پرونده در انتظار ظرفیت می‌ماند و هر چهار بررسی یک‌بار صفحه تازه‌سازی می‌شود. CAPTCHA طبق کنترل رسمی سامانه نیازمند تأیید معتبر است.", Dock = DockStyle.Fill, ForeColor = AppTheme.Muted, Font = AppTheme.Small, TextAlign = ContentAlignment.MiddleRight }, 0, 2);
         ReloadQueue();
         return page;
@@ -2069,8 +2064,11 @@ internal sealed class MainForm : Form
                 BackColor = AppTheme.Surface
             };
             int slotIndex = index;
-            slotActions.Controls.Add(MakeButton("تکمیل", true, 68,
+            slotActions.Controls.Add(MakeButton("تکمیل", true, 58,
                 async (_, _) => await FillProfileInBrowserSlotAsync(slotIndex)));
+            slotActions.Controls.Add(MakeButton("آزاد", false, 48,
+                (_, _) => ReleaseBrowserSlotAssignment(slotIndex)));
+            applicantSelector.Width = 108;
             slotActions.Controls.Add(applicantSelector);
             var slotHeader = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.Surface };
             slotHeader.Controls.Add(status);
@@ -2397,8 +2395,7 @@ internal sealed class MainForm : Form
 
         try
         {
-            // Launch immediately after the CAPTCHA modal is confirmed visible.
-            StartScreenshotVbs(appSettings.ScreenshotVbsPath);
+            // Launch immediately after the CAPTCHA modal is confirmed visible.            StartScreenshotVbs(appSettings.ScreenshotVbsPath);
             screenshotHelperLaunchedForCurrentCaptcha = true;
             browserStatus.Text = "۱٫۲ ثانیه پس از کلیک روی دکمه رسمی، ابزار اسکرین‌شات اجرا شد.";
             LocalData.Log("اسکرین‌شات", "Run.vbs با مکث دقیق ۱۲۰۰ میلی‌ثانیه پس از کلیک روی دکمه رسمی اجرا شد.");
@@ -2798,7 +2795,6 @@ internal sealed class MainForm : Form
             : Color.FromArgb(12, 118, 78);
         autoQueueToggleButton.AccessibleName = enabled ? "توقف پردازش خودکار صف" : "شروع پردازش خودکار صف";
     }
-
     private void UpdateQueueRuntimeStatus()
     {
         UpdateAutoQueueToggleButton();
@@ -3197,8 +3193,7 @@ internal sealed class MainForm : Form
             LocalData.Log("صف", $"پردازش پرونده {next.Get("name")} شروع شد.");
             ReloadQueue(); ReloadProfiles();
             await FillProfileAsync(next);
-        }
-        finally { queueProcessingBusy = false; }
+        }        finally { queueProcessingBusy = false; }
     }
 
     private async Task FillSelectedProfileAsync()
@@ -3597,8 +3592,7 @@ internal sealed class MainForm : Form
                     browserStatus.Text = "فایل تذکره در فرم انتخاب نشده است؛ دکمه نهایی زده نشد.";
                     if (requireOperatorApproval) MessageBox.Show("فایل تذکره در فرم انتخاب نشده است. ابتدا پرونده را دوباره تکمیل کنید یا فایل را دستی انتخاب کنید.");
                     break;
-                case "INVALID_FIELDS":
-                    browserStatus.Text = "فرم هنوز فیلد اجباری خالی یا نامعتبر دارد؛ دکمه نهایی زده نشد.";
+                case "INVALID_FIELDS":                    browserStatus.Text = "فرم هنوز فیلد اجباری خالی یا نامعتبر دارد؛ دکمه نهایی زده نشد.";
                     if (requireOperatorApproval) MessageBox.Show("فرم هنوز فیلد اجباری خالی یا نامعتبر دارد. پیام خود سامانه را بررسی کنید.");
                     break;
                 case string invalidFields when invalidFields.StartsWith("INVALID_FIELDS:", StringComparison.Ordinal):
@@ -3640,6 +3634,11 @@ internal sealed class MainForm : Form
         }
         ApplicantProfile? profile = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == choice.Id);
         if (profile == null) { ReloadBrowserSlotApplicantChoices(); return; }
+        if (profile.Status == "رسید ذخیره شد")
+        {
+            MessageBox.Show("برای این متقاضی رسید ذخیره شده است؛ از ثبت دوباره جلوگیری شد.");
+            return;
+        }
         WebView2 target = browserSlots[slotIndex];
         if (target.CoreWebView2 == null)
         {
@@ -3670,6 +3669,36 @@ internal sealed class MainForm : Form
         await browserSlotFillGate.WaitAsync();
         try { await TransferProfileToBrowserSlotAsync(profile, target, slotIndex); }
         finally { browserSlotFillGate.Release(); }
+    }
+
+    private void ReleaseBrowserSlotAssignment(int slotIndex)
+    {
+        if (slotIndex < 0 || slotIndex >= browserSlots.Length) return;
+        Guid? id = browserSlotApplicantIds[slotIndex] ??
+            (browserSlotApplicantSelectors[slotIndex].SelectedItem as BrowserApplicantChoice)?.Id;
+        if (!id.HasValue)
+        {
+            MessageBox.Show("برای این مرورگر پرونده‌ای تخصیص داده نشده است.");
+            return;
+        }
+        ApplicantProfile? profile = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == id.Value);
+        if (profile == null) return;
+        if (MessageBox.Show(
+            $"تخصیص پرونده «{profile.Get("name")} {profile.Get("surname")}» از مرورگر {slotIndex + 1} آزاد شود؟\n\nاگر قبلاً دکمه ارسال را زده‌اید و نتیجه قطعی نیست، ابتدا وضعیت را در سامانه بررسی کنید. آزادسازی به معنی لغو درخواست ثبت‌شده در سامانه نیست.",
+            "آزادسازی مرورگر", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+
+        profile.AssignedBrowserSlot = -1;
+        if (profile.Status is "آماده تأیید" or "در حال تکمیل" or "در انتظار ظرفیت")
+            profile.Status = "نیازمند بررسی";
+        profile.LastResult = "تخصیص مرورگر آزاد شد؛ پیش از هر تلاش مجدد، نتیجه قبلی در سامانه بررسی شود.";
+        SaveProfileObject(profile);
+        browserSlotApplicantIds[slotIndex] = null;
+        browserSlotReceiptSaved[slotIndex] = false;
+        browserSlotLastSavedUrl[slotIndex] = null;
+        if (slotIndex == 0 && activeApplicantId == profile.Id) SetActiveApplicant(null);
+        browserSlotStatuses[slotIndex].Text = $"مرورگر {slotIndex + 1} | آزاد؛ آماده تخصیص پرونده دیگر";
+        LocalData.Log("تخصیص مرورگر", $"تخصیص پرونده {profile.Get("name")} از مرورگر {slotIndex + 1} آزاد شد؛ وضعیت پرونده برای بررسی حفظ شد.");
+        ReloadProfiles(); ReloadQueue(); ReloadBrowserSlotApplicantChoices();
     }
 
     private async Task TransferProfileToBrowserSlotAsync(ApplicantProfile profile, WebView2 target, int slotIndex)
@@ -3850,6 +3879,7 @@ internal sealed class MainForm : Form
                 if (profile != null)
                 {
                     profile.Status = "رسید ذخیره شد";
+                    profile.AssignedBrowserSlot = -1;
                     profile.ReceiptFolder = folder;
                     profile.LastError = "";
                     profile.LastResult = $"رسید از مرورگر {slotIndex + 1} ذخیره شد.";
@@ -3997,8 +4027,7 @@ internal sealed class MainForm : Form
     }
 
     private void OnNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
-    {
-        if (IsReceiptUrl(e.Uri))
+    {        if (IsReceiptUrl(e.Uri))
         {
             receiptSavedForCurrentPage = false;
             lastSavedUrl = null;
@@ -4094,6 +4123,7 @@ internal sealed class MainForm : Form
                 if (active != null)
                 {
                     active.Status = "رسید ذخیره شد";
+                    active.AssignedBrowserSlot = -1;
                     active.ReceiptFolder = folder;
                     active.LastError = "";
                     active.LastResult = "ثبت موفق؛ رسید در پوشه بایگانی ذخیره شد.";
