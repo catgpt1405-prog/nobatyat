@@ -3656,20 +3656,18 @@ internal sealed class MainForm : Form
     {
         if (availabilityMonitorEnabled)
         {
-            if (availabilityMonitorSlotIndex >= 0 && availabilityMonitorSlotIndex < browserSlots.Length)
+            List<ApplicantProfile> waitingProfiles = LocalData.LoadProfiles()
+                .Where(p => p.Status == "در انتظار ظرفیت" && p.AssignedBrowserSlot >= 0).ToList();
+            foreach (ApplicantProfile waiting in waitingProfiles)
             {
-                Guid? waitingId = browserSlotApplicantIds[availabilityMonitorSlotIndex];
-                ApplicantProfile? waiting = waitingId.HasValue
-                    ? LocalData.LoadProfiles().FirstOrDefault(p => p.Id == waitingId.Value && p.Status == "در انتظار ظرفیت")
-                    : null;
-                if (waiting != null)
-                {
-                    waiting.Status = "در صف";
-                    waiting.AssignedBrowserSlot = -1;
-                    waiting.LastResult = "پایش متوقف شد؛ پرونده بدون حذف اطلاعات به صف بازگشت.";
-                    SaveProfileObject(waiting);
-                    browserSlotApplicantIds[availabilityMonitorSlotIndex] = null;
-                }
+                int assignedSlot = waiting.AssignedBrowserSlot;
+                waiting.Status = "در صف";
+                waiting.AssignedBrowserSlot = -1;
+                waiting.LastResult = "پایش متوقف شد؛ پرونده بدون حذف اطلاعات به صف بازگشت.";
+                SaveProfileObject(waiting);
+                if (assignedSlot < browserSlotApplicantIds.Length &&
+                    browserSlotApplicantIds[assignedSlot] == waiting.Id)
+                    browserSlotApplicantIds[assignedSlot] = null;
             }
             availabilityMonitorEnabled = false;
             appSettings.CapacityMonitorEnabled = false;
