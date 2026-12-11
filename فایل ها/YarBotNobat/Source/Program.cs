@@ -4021,6 +4021,12 @@ internal sealed class MainForm : Form
             target.CoreWebView2.Navigate(OfficialUrl);
             browserSlotStatuses[slotIndex].Text = $"مرورگر {slotIndex + 1} | بازکردن فرم رسمی...";
         }
+        else if (slotIndex != availabilityMonitorSlotIndex)
+        {
+            // Refresh free sessions once at capacity-open time so each receives the current server state.
+            target.CoreWebView2.Reload();
+            await Task.Delay(650);
+        }
         const string readyScript = """
             (() => {
               const visible = el => !!el && getComputedStyle(el).display !== 'none' &&
@@ -4038,7 +4044,18 @@ internal sealed class MainForm : Form
                 try
                 {
                     string raw = await target.CoreWebView2.ExecuteScriptAsync(readyScript);
-                    if (raw.Equals("true", StringComparison.OrdinalIgnoreCase)) return true;
+                    if (raw.Equals("true", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string textRaw = await target.CoreWebView2.ExecuteScriptAsync("document.body ? document.body.innerText : ''");
+                        string bodyText = JsonSerializer.Deserialize<string>(textRaw) ?? "";
+                        if (IsCapacityFullText(bodyText))
+                        {
+                            browserSlotStatuses[slotIndex].Text = $"مرورگر {slotIndex + 1} | ظرفیت بسته؛ پرونده تخصیص نیافت";
+                            LocalData.Log("پایش ظرفیت", $"مرورگر {slotIndex + 1}: پس از تازه‌سازی، پیام ظرفیت تکمیل دیده شد؛ پرونده در صف باقی ماند.");
+                            return false;
+                        }
+                        return true;
+                    }
                 }
                 catch (InvalidOperationException) { }
             }
