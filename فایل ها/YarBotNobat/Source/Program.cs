@@ -2762,6 +2762,11 @@ internal sealed class MainForm : Form
 
     private void ToggleAutoQueue()
     {
+        if (availabilityMonitorEnabled)
+        {
+            MessageBox.Show("پایش ۲۴ ساعته چندمرورگری فعال است؛ برای جلوگیری از اجرای دو صف هم‌زمان، ابتدا همان پایش را متوقف کنید.");
+            return;
+        }
         bool previous = appSettings.AutoQueueEnabled;
         appSettings.AutoQueueEnabled = !previous;
         try
@@ -3688,10 +3693,12 @@ internal sealed class MainForm : Form
             catch (Exception ex) { LocalData.Log("خطا", "خاموش‌کردن صف قدیمی هنگام شروع پایش چندمرورگری ناموفق بود: " + ex.Message); }
             UpdateAutoQueueToggleButton();
         }
+        ApplicantProfile? priorActive = activeApplicantId.HasValue
+            ? LocalData.LoadProfiles().FirstOrDefault(p => p.Id == activeApplicantId.Value) : null;
         if (activeApplicantId.HasValue)
         {
-            ApplicantProfile? current = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == activeApplicantId.Value);
-            if (current != null && current.Status is "آماده تأیید" or "در حال تکمیل")
+            ApplicantProfile? current = priorActive;
+            if (current != null && (current.Status is "آماده تأیید" or "در حال تکمیل"))
             {
                 MessageBox.Show("یک پرونده در مرورگر اصلی در انتظار تأیید یا تعیین نتیجه است. ابتدا همان پرونده را تعیین تکلیف کنید؛ سپس پایش چندمرورگری را شروع کنید.");
                 return;
@@ -3712,7 +3719,16 @@ internal sealed class MainForm : Form
         availabilityLastRefreshUtc = DateTime.UtcNow;
         availabilityLastLogUtc = DateTime.MinValue;
         availabilityLastState = "";
-        PrepareAvailabilityMonitorSlot(0);
+        if (priorActive?.Status == "در انتظار ظرفیت")
+        {
+            priorActive.AssignedBrowserSlot = 0;
+            priorActive.LastResult = "پایش چندمرورگری ادامه یافت؛ پرونده فعال قبلی به‌عنوان عضو اول گروه دیده‌بان حفظ شد.";
+            SaveProfileObject(priorActive);
+            browserSlotApplicantIds[0] = priorActive.Id;
+            ReloadBrowserSlotApplicantChoices();
+            availabilityMonitorSlotIndex = 0;
+        }
+        else PrepareAvailabilityMonitorSlot(0);
         availabilityMonitorSlotIndex = 0;
         UpdateAvailabilityMonitorButton();
         LocalData.Log("پایش ظرفیت", "پایش ۲۴ ساعته شروع شد؛ مرورگر ۱ دیده‌بان است و پرونده دیده‌بان عضو اول گروه ۱۰تایی خواهد بود.");
@@ -3764,8 +3780,13 @@ internal sealed class MainForm : Form
 
     private async Task AvailabilityMonitorTickAsync()
     {
-        if (!availabilityMonitorEnabled || availabilityMonitorBusy || IsDisposed ||
-            availabilityMonitorSlotIndex < 0 || availabilityMonitorSlotIndex >= browserSlots.Length) return;
+        if (!availabilityMonitorEnabled || availabilityMonitorBusy || IsDisposed) return;
+        if (availabilityMonitorSlotIndex < 0)
+        {
+            await ScanPreparedSlotsForCapacityAsync();
+            if (availabilityMonitorSlotIndex < 0) return;
+        }
+        if (availabilityMonitorSlotIndex >= browserSlots.Length) return;
         int slotIndex = availabilityMonitorSlotIndex;
         if (browserSlotApplicantIds[slotIndex].HasValue && !LocalData.LoadProfiles().Any(p =>
             p.Id == browserSlotApplicantIds[slotIndex] && p.Status == "در انتظار ظرفیت")) return;
@@ -3820,12 +3841,14 @@ internal sealed class MainForm : Form
                   const full = patterns.some(p => p.test(text));
                   const form = document.querySelector('form.appointment-form');
                   const submit = form?.querySelector('#submitAppointment');
+                  const captchaVisible = visible(document.getElementById("captchaModal")) ||
+                    visible(document.querySelector(".g-recaptcha, iframe[src*="recaptcha"], #g-recaptcha-response"));
                   const formVisible = visible(form);
                   const submitVisible = visible(submit);
                   const submitEnabled = !!submit && !submit.disabled &&
                     submit.getAttribute('aria-disabled') !== 'true' &&
                     getComputedStyle(submit).pointerEvents !== 'none';
-                  return {full, ready:formVisible && submitVisible && submitEnabled,
+                  return {full, captchaVisible, ready:formVisible && submitVisible && submitEnabled,
                     formVisible,submitVisible,submitEnabled,title:document.title,url:location.href,
                     message:alerts.slice(0,500)};
                 })()
@@ -3835,6 +3858,19 @@ internal sealed class MainForm : Form
             JsonElement root = probe.RootElement;
             bool full = root.TryGetProperty("full", out JsonElement f) && f.GetBoolean();
             bool ready = root.TryGetProperty("ready", out JsonElement r) && r.GetBoolean();
+            bool captchaVisible = root.TryGetProperty("captchaVisible", out JsonElement captcha) && captcha.GetBoolean();
+            ApplicantProfile? currentSentinel = browserSlotApplicantIds[slotIndex].HasValue
+                ? LocalData.LoadProfiles().FirstOrDefault(p => p.Id == browserSlotApplicantIds[slotIndex])
+                : null;
+            if (currentSentinel?.Status == "آماده تأیید" && captchaVisible) return;
+            if (currentSentinel?.Status == "آماده تأیید" && full)
+            {
+                currentSentinel.Status = "در انتظار ظرفیت";
+                currentSentinel.LastError = "سامانه پس از آماده‌سازی/ارسال دستی پیام تکمیل ظرفیت نشان داد؛ نتیجه ثبت نشده و همان پرونده برای تلاش بعدی حفظ شد.";
+                currentSentinel.LastResult = "ظرفیت دوباره بسته شد؛ پرونده دیده‌بان تا بازشدن مجدد ظرفیت در همین مرورگر نگهداری می‌شود.";
+                SaveProfileObject(currentSentinel);
+                LocalData.Log("پایش ظرفیت", $"مرورگر {slotIndex + 1}: ظرفیت دوباره بسته شد؛ پرونده {currentSentinel.Get("name")} به حالت انتظار ظرفیت بازگشت.");
+            }
             availabilityMonitorChecks++;
             string state = full ? "ظرفیت تکمیل" : ready ? "ظرفیت باز؛ فرم آماده" : "فرم هنوز آماده نیست";
             if (!string.Equals(state, availabilityLastState, StringComparison.Ordinal) ||
@@ -3883,6 +3919,90 @@ internal sealed class MainForm : Form
         }
     }
 
+    private async Task ScanPreparedSlotsForCapacityAsync()
+    {
+        const string scanScript = """
+            (() => {
+              const visible = el => !!el && getComputedStyle(el).display !== 'none' &&
+                getComputedStyle(el).visibility !== 'hidden' && el.getBoundingClientRect().width > 0 &&
+                el.getBoundingClientRect().height > 0;
+              const captcha = visible(document.getElementById('captchaModal')) ||
+                visible(document.querySelector('.g-recaptcha,iframe[src*="recaptcha"],#g-recaptcha-response'));
+              if (captcha) return {captcha:true,full:false};
+              const text = (document.body?.innerText || '').replace(/\s+/g,' ').toLowerCase();
+              const patterns = [/capacity.{0,35}(full|complete|closed)/i,/(full|complete|closed).{0,35}capacity/i,
+                /fully booked/i,/no appointments? available/i,/no (appointment )?slots? available/i,
+                /no availability/i,/not accepting appointments/i,/booking (is )?closed/i,
+                /ظرفیت.{0,32}(تکمیل|پر)/,/تکمیل.{0,32}ظرفیت/,
+                /نوبت.{0,32}(موجود نیست|تکمیل|پر شده|نداریم)/];
+              return {captcha:false,full:patterns.some(p=>p.test(text))};
+            })()
+            """;
+        for (int i = 0; i < browserSlots.Length; i++)
+        {
+            Guid? id = browserSlotApplicantIds[i];
+            if (!id.HasValue || browserSlots[i]?.CoreWebView2 == null ||
+                !IsAppointmentFormUrl(browserSlots[i].Source?.ToString())) continue;
+            ApplicantProfile? profile = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == id.Value);
+            if (profile?.Status != "آماده تأیید") continue;
+            string raw = await browserSlots[i].CoreWebView2.ExecuteScriptAsync(scanScript);
+            using JsonDocument doc = JsonDocument.Parse(raw);
+            bool captcha = doc.RootElement.GetProperty("captcha").GetBoolean();
+            bool full = doc.RootElement.GetProperty("full").GetBoolean();
+            if (!full || captcha) continue;
+            profile.Status = "در انتظار ظرفیت";
+            profile.LastError = "سامانه پیام تکمیل ظرفیت نشان داد؛ درخواست این پرونده ثبت نشده و برای تلاش بعدی حفظ شد.";
+            profile.LastResult = "ظرفیت دوباره بسته شد؛ این مرورگر به دیده‌بان ظرفیت تبدیل شد.";
+            SaveProfileObject(profile);
+            availabilityMonitorSlotIndex = i;
+            availabilityMonitorChecks = 0;
+            availabilityLastRefreshUtc = DateTime.UtcNow;
+            availabilityLastState = "ظرفیت تکمیل";
+            availabilityLastLogUtc = DateTime.UtcNow;
+            browserSlotStatuses[i].Text = $"مرورگر {i + 1} | دیده‌بان؛ ظرفیت دوباره بسته شد";
+            LocalData.Log("پایش ظرفیت", $"ظرفیت دوباره بسته شد؛ مرورگر {i + 1} برای پرونده {profile.Get("name")} دیده‌بان شد.");
+            ReloadProfiles(); ReloadQueue();
+            return;
+        }
+    }
+
+    private async Task<bool> EnsureBrowserSlotFormReadyAsync(int slotIndex)
+    {
+        WebView2 target = browserSlots[slotIndex];
+        if (target?.CoreWebView2 == null) return false;
+        if (!IsAppointmentFormUrl(target.Source?.ToString()))
+        {
+            target.CoreWebView2.Navigate(OfficialUrl);
+            browserSlotStatuses[slotIndex].Text = $"مرورگر {slotIndex + 1} | بازکردن فرم رسمی...";
+        }
+        const string readyScript = """
+            (() => {
+              const visible = el => !!el && getComputedStyle(el).display !== 'none' &&
+                getComputedStyle(el).visibility !== 'hidden' && el.getBoundingClientRect().width > 0 &&
+                el.getBoundingClientRect().height > 0;
+              const f=document.querySelector('form.appointment-form'), b=f?.querySelector('#submitAppointment');
+              return visible(f) && visible(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true';
+            })()
+            """;
+        DateTime deadline = DateTime.UtcNow.AddSeconds(25);
+        while (DateTime.UtcNow < deadline && !IsDisposed)
+        {
+            if (IsAppointmentFormUrl(target.Source?.ToString()))
+            {
+                try
+                {
+                    string raw = await target.CoreWebView2.ExecuteScriptAsync(readyScript);
+                    if (raw.Equals("true", StringComparison.OrdinalIgnoreCase)) return true;
+                }
+                catch (InvalidOperationException) { }
+            }
+            await Task.Delay(350);
+        }
+        browserSlotStatuses[slotIndex].Text = $"مرورگر {slotIndex + 1} | فرم آماده نشد؛ پرونده تخصیص نیافت";
+        LocalData.Log("پایش ظرفیت", $"مرورگر {slotIndex + 1}: فرم در مهلت ۲۵ ثانیه آماده نشد؛ پرونده‌ای به آن اختصاص نیافت.");
+        return false;
+    }
+
     private async Task PrepareAvailableBrowserBatchAsync(int watcherSlot, ApplicantProfile? sentinel)
     {
         List<ApplicantProfile> candidates = LocalData.LoadProfiles()
@@ -3894,6 +4014,7 @@ internal sealed class MainForm : Form
         for (int slotIndex = 0; slotIndex < browserSlots.Length; slotIndex++)
         {
             if (browserSlotApplicantIds[slotIndex].HasValue) continue;
+            if (!await EnsureBrowserSlotFormReadyAsync(slotIndex)) continue;
             if (slotIndex == watcherSlot && sentinel != null)
             {
                 bool ok = await TransferProfileToBrowserSlotAsync(sentinel, browserSlots[slotIndex], slotIndex, false);
@@ -4011,6 +4132,7 @@ internal sealed class MainForm : Form
         browserSlotReceiptSaved[slotIndex] = false;
         browserSlotLastSavedUrl[slotIndex] = null;
         if (slotIndex == 0 && activeApplicantId == profile.Id) SetActiveApplicant(null);
+        if (availabilityMonitorEnabled && availabilityMonitorSlotIndex == slotIndex) availabilityMonitorSlotIndex = -1;
         browserSlotStatuses[slotIndex].Text = $"مرورگر {slotIndex + 1} | آزاد؛ آماده تخصیص پرونده دیگر";
         LocalData.Log("تخصیص مرورگر", $"تخصیص پرونده {profile.Get("name")} از مرورگر {slotIndex + 1} آزاد شد؛ وضعیت پرونده برای بررسی حفظ شد.");
         ReloadProfiles(); ReloadQueue(); ReloadBrowserSlotApplicantChoices();
@@ -4232,6 +4354,7 @@ internal sealed class MainForm : Form
 
     private async Task OnAdditionalSlotNavigationCompleted(int slotIndex, CoreWebView2NavigationCompletedEventArgs e)
     {
+        availabilityNavigationPending = false;
         if (browserSlotStatuses[slotIndex].IsDisposed) return;
         if (!e.IsSuccess)
         {
@@ -4359,6 +4482,7 @@ internal sealed class MainForm : Form
 
     private async void OnNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
     {
+        availabilityNavigationPending = false;
         UpdateBrowserAddress();
         if (!e.IsSuccess)
         {
