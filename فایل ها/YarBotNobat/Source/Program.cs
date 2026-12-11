@@ -58,6 +58,7 @@ internal sealed class ApplicantProfile
     public string DocumentPath { get; set; } = "";
     public string Status { get; set; } = "پیش‌نویس";
     public string ReceiptFolder { get; set; } = "";
+    public int AssignedBrowserSlot { get; set; } = -1;
     public string CreatedAt { get; set; } = DateTime.Now.ToString("O");
     public string UpdatedAt { get; set; } = DateTime.Now.ToString("O");
     public int AttemptCount { get; set; }
@@ -397,8 +398,7 @@ internal static class ExcelApplicantService
                 21 => 34, 22 => 15, 23 => 26, 24 => 30, 25 => 22, 26 => 42, 27 => 36, 28 => 20,
                 _ => 19
             };
-            int style = i == 5 ? 8 : i == 13 ? 7 : 4;
-            cols.Add(new XElement(MainNs + "col", new XAttribute("min", i + 1), new XAttribute("max", i + 1), new XAttribute("width", width.ToString(CultureInfo.InvariantCulture)), new XAttribute("customWidth", "1"), new XAttribute("style", style)));
+            int style = i == 5 ? 8 : i == 13 ? 7 : 4;            cols.Add(new XElement(MainNs + "col", new XAttribute("min", i + 1), new XAttribute("max", i + 1), new XAttribute("width", width.ToString(CultureInfo.InvariantCulture)), new XAttribute("customWidth", "1"), new XAttribute("style", style)));
         }
 
         var validations = new List<XElement>();
@@ -797,8 +797,7 @@ internal static class ExcelApplicantService
         return value;
     }
 
-    private static string NormalizeDigits(string value)
-    {
+    private static string NormalizeDigits(string value)    {
         const string persian = "۰۱۲۳۴۵۶۷۸۹";
         const string arabic = "٠١٢٣٤٥٦٧٨٩";
         var result = new StringBuilder(value.Length);
@@ -1198,7 +1197,6 @@ internal sealed class ProfileEditorForm : Form
         statusBox.FlatStyle = FlatStyle.Flat;
         statusBox.Margin = new Padding(6, 5, 6, 5);
         AddRow(table, "وضعیت پرونده", statusBox);
-
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(2), WrapContents = false };
         var save = StyledButton("ذخیره پرونده", true, 150);
         save.DialogResult = DialogResult.OK;
@@ -1490,6 +1488,13 @@ internal sealed class MainForm : Form
     private readonly WebView2 browser = new() { Dock = DockStyle.Fill };
     private readonly WebView2[] browserSlots = new WebView2[10];
     private readonly Label[] browserSlotStatuses = new Label[10];
+    private readonly ComboBox[] browserSlotApplicantSelectors = new ComboBox[10];
+    private readonly Guid?[] browserSlotApplicantIds = new Guid?[10];
+    private readonly bool[] browserSlotIsSavingReceipt = new bool[10];
+    private readonly bool[] browserSlotReceiptSaved = new bool[10];
+    private readonly string?[] browserSlotLastSavedUrl = new string?[10];
+    private readonly DateTime[] browserSlotReceiptRetryAfter = new DateTime[10];
+    private readonly SemaphoreSlim browserSlotFillGate = new(1, 1);
     private readonly Panel pageHost = new() { Dock = DockStyle.Fill, BackColor = AppTheme.Background };
     private readonly Dictionary<string, Control> pageCache = new(StringComparer.OrdinalIgnoreCase);
     private Label dashboardBrowserStatus = new() { AutoSize = true, Font = new Font("Segoe UI", 10, FontStyle.Bold), ForeColor = AppTheme.Amber };
@@ -1577,7 +1582,12 @@ internal sealed class MainForm : Form
         autoQueueToggleButton.Click += (_, _) => ToggleAutoQueue();
         BuildShell();
         ConfigureTray();
-        routeTimer.Tick += async (_, _) => await CheckReceiptRouteAsync();
+        routeTimer.Tick += async (_, _) =>
+        {
+            await CheckReceiptRouteAsync();
+            for (int slotIndex = 1; slotIndex < browserSlots.Length; slotIndex++)
+                await CheckAdditionalSlotReceiptAsync(slotIndex);
+        };
         routeTimer.Start();
         clockTimer.Tick += (_, _) => UpdateClock();
         clockTimer.Start();
@@ -1597,8 +1607,7 @@ internal sealed class MainForm : Form
     private void BuildShell()
     {
         var shell = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, RightToLeft = RightToLeft.Yes, BackColor = AppTheme.Background, Padding = new Padding(14) };
-        shell.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 238));
-        shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        shell.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 238));        shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         Controls.Add(shell);
 
         var sidebar = BuildSidebar();
@@ -1925,6 +1934,30 @@ internal sealed class MainForm : Form
         return page;
     }
 
+    private void ReloadBrowserSlotApplicantChoices()
+    {
+        List<ApplicantProfile> profiles = LocalData.LoadProfiles();
+        for (int slotIndex = 0; slotIndex < browserSlotApplicantSelectors.Length; slotIndex++)
+        {
+            ComboBox selector = browserSlotApplicantSelectors[slotIndex];
+            if (selector == null || selector.IsDisposed) continue;
+            Guid? selectedId = (selector.SelectedItem as BrowserApplicantChoice)?.Id;
+            selector.BeginUpdate();
+            selector.Items.Clear();
+            foreach (ApplicantProfile profile in profiles
+                .Where(p => p.AssignedBrowserSlot < 0 || p.AssignedBrowserSlot == slotIndex)
+                .OrderBy(p => p.Get("name"), StringComparer.CurrentCultureIgnoreCase))
+            {
+                var choice = new BrowserApplicantChoice(profile.Id,
+                    $"{profile.Get("name")} {profile.Get("surname")} | {profile.Status}");
+                selector.Items.Add(choice);
+                if (selectedId == profile.Id || (!selectedId.HasValue && profile.AssignedBrowserSlot == slotIndex))
+                    selector.SelectedItem = choice;
+            }
+            selector.EndUpdate();
+        }
+    }
+
     private void ApplicantsGridCellDoubleClick(object? sender, DataGridViewCellEventArgs e)
     {
         if (e.RowIndex >= 0) EditSelectedProfile();
@@ -1974,7 +2007,7 @@ internal sealed class MainForm : Form
     private Control BuildBrowserPage()
     {
         var page = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = new Padding(0, 6, 4, 8), BackColor = AppTheme.Background };
-        page.RowStyles.Add(new RowStyle(SizeType.Absolute, 92));
+        page.RowStyles.Add(new RowStyle(SizeType.Absolute, 112));
         page.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         var toolbar = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = true, BackColor = AppTheme.Background, AutoScroll = true };
         toolbar.Controls.Add(MakeButton("بازکردن فرم رسمی در مرورگر ۱", true, 190, async (_, _) => await NavigateOfficialAsync()));
@@ -1983,7 +2016,7 @@ internal sealed class MainForm : Form
         toolbar.Controls.Add(MakeButton("ذخیره دستی رسید", false, 140, async (_, _) => await SaveCurrentPageManuallyAsync()));
         toolbar.Controls.Add(MakeButton("راهنمای ارسال", false, 125, (_, _) => ShowSubmitGuidance()));
         toolbar.Controls.Add(browserStatus);
-        toolbar.Controls.Add(new Label { AutoSize = true, ForeColor = AppTheme.Amber, Font = AppTheme.Small, Padding = new Padding(8, 10, 0, 0), Text = "توجه: فعلاً صف و تکمیل پرونده فقط به مرورگر ۱ متصل است؛ مرورگرهای ۲ تا ۱۰ نشست مستقل دارند." });
+        toolbar.Controls.Add(new Label { AutoSize = true, ForeColor = AppTheme.Amber, Font = AppTheme.Small, Padding = new Padding(8, 10, 0, 0), Text = "هر مرورگر پرونده مستقل دارد؛ انتقال اطلاعات جداگانه است و ارسال نهایی و CAPTCHA در همه مرورگرها دستی می‌ماند. صف خودکار ترتیبی همچنان فقط از مرورگر ۱ استفاده می‌کند." });
         page.Controls.Add(toolbar, 0, 0);
 
         var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5, RowCount = 2, BackColor = AppTheme.Background, Padding = new Padding(0), Margin = new Padding(0) };
@@ -1997,8 +2030,7 @@ internal sealed class MainForm : Form
             WebView2 view = index == 0 ? browser : new WebView2();
             browserSlots[index] = view;
             var status = new Label
-            {
-                Dock = DockStyle.Fill,
+            {                Dock = DockStyle.Fill,
                 Text = $"مرورگر {index + 1} | در انتظار راه‌اندازی",
                 TextAlign = ContentAlignment.MiddleRight,
                 Font = AppTheme.Small,
@@ -2011,24 +2043,45 @@ internal sealed class MainForm : Form
 
             var tile = new TableLayoutPanel
             {
-                Dock = DockStyle.Fill,
-                ColumnCount = 1,
-                RowCount = 2,
-                Margin = new Padding(3),
-                Padding = new Padding(2),
+                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2,
+                Margin = new Padding(3), Padding = new Padding(2),
                 BackColor = AppTheme.Surface,
                 CellBorderStyle = TableLayoutPanelCellBorderStyle.Single
             };
-            tile.RowStyles.Add(new RowStyle(SizeType.Absolute, 25));
+            tile.RowStyles.Add(new RowStyle(SizeType.Absolute, 62));
             tile.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             view.Dock = DockStyle.Fill;
             view.Margin = new Padding(0);
-            tile.Controls.Add(status, 0, 0);
+            status.Dock = DockStyle.Top;
+            status.Height = 23;
+            var applicantSelector = new ComboBox
+            {
+                Width = 142, Height = 30, DropDownStyle = ComboBoxStyle.DropDownList,
+                Font = AppTheme.Small, FlatStyle = FlatStyle.Flat,
+                IntegralHeight = false, MaxDropDownItems = 12,
+                AccessibleName = $"انتخاب متقاضی برای مرورگر {index + 1}"
+            };
+            browserSlotApplicantSelectors[index] = applicantSelector;
+            var slotActions = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Bottom, Height = 34, FlowDirection = FlowDirection.RightToLeft,
+                WrapContents = false, Margin = new Padding(0), Padding = new Padding(0),
+                BackColor = AppTheme.Surface
+            };
+            int slotIndex = index;
+            slotActions.Controls.Add(MakeButton("تکمیل", true, 68,
+                async (_, _) => await FillProfileInBrowserSlotAsync(slotIndex)));
+            slotActions.Controls.Add(applicantSelector);
+            var slotHeader = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.Surface };
+            slotHeader.Controls.Add(status);
+            slotHeader.Controls.Add(slotActions);
+            tile.Controls.Add(slotHeader, 0, 0);
             tile.Controls.Add(view, 0, 1);
             grid.Controls.Add(tile, index % 5, index / 5);
         }
 
         page.Controls.Add(grid, 0, 1);
+        ReloadBrowserSlotApplicantChoices();
         return page;
     }
 
@@ -2397,8 +2450,7 @@ internal sealed class MainForm : Form
 
     private static void StyleGrid(DataGridView grid)
     {
-        grid.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(239, 244, 251);
-        grid.ColumnHeadersDefaultCellStyle.ForeColor = AppTheme.Text;
+        grid.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(239, 244, 251);        grid.ColumnHeadersDefaultCellStyle.ForeColor = AppTheme.Text;
         grid.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI", 9, FontStyle.Bold);
         grid.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleRight;
         grid.DefaultCellStyle.BackColor = Color.White;
@@ -2487,6 +2539,7 @@ internal sealed class MainForm : Form
         int waiting = allProfiles.Count(x => x.Status is "در صف" or "در انتظار" or "در انتظار ظرفیت" or "در حال تکمیل" or "آماده تأیید");
         int completed = allProfiles.Count(x => x.Status == "رسید ذخیره شد");
         applicantsSummaryLabel.Text = $"مجموع {allProfiles.Count:N0} پرونده   •   در صف {waiting:N0}   •   دارای رسید {completed:N0}   •   نمایش {rows.Count:N0}";
+        ReloadBrowserSlotApplicantChoices();
         if (currentPage == "dashboard") RefreshDashboardIfVisible();
     }
 
@@ -2797,8 +2850,7 @@ internal sealed class MainForm : Form
                 }
                 else if (active.Status == "در انتظار ظرفیت")
                 {
-                    // A site-wide capacity message is not a personal data error.
-                    // Keep the same applicant active and retry only the availability check.
+                    // A site-wide capacity message is not a personal data error.                    // Keep the same applicant active and retry only the availability check.
                     activeWaitingCapacity = active;
                 }
                 else if (active.Status == "در حال تکمیل" && submissionFlowOpenedUtc != DateTime.MinValue)
@@ -3198,7 +3250,6 @@ internal sealed class MainForm : Form
         var missing = FormSchema.Fields
             .Where(x => x.Required && string.IsNullOrWhiteSpace(profile.Get(x.Name)))
             .Select(x => x.Caption).ToList();
-
         string birthDate = profile.Get("date_of_birth").Trim();
         if (!DateTime.TryParseExact(birthDate, "yyyy/MM/dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
             missing.Add("تاریخ تولد با قالب YYYY/MM/DD");
@@ -3577,6 +3628,274 @@ internal sealed class MainForm : Form
         return false;
     }
 
+
+    private async Task FillProfileInBrowserSlotAsync(int slotIndex)
+    {
+        if (slotIndex < 0 || slotIndex >= browserSlots.Length) return;
+        ComboBox selector = browserSlotApplicantSelectors[slotIndex];
+        if (selector.SelectedItem is not BrowserApplicantChoice choice)
+        {
+            MessageBox.Show($"ابتدا متقاضی مرورگر {slotIndex + 1} را انتخاب کنید.");
+            return;
+        }
+        ApplicantProfile? profile = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == choice.Id);
+        if (profile == null) { ReloadBrowserSlotApplicantChoices(); return; }
+        WebView2 target = browserSlots[slotIndex];
+        if (target.CoreWebView2 == null)
+        {
+            MessageBox.Show($"مرورگر {slotIndex + 1} هنوز آماده نیست.");
+            return;
+        }
+        if (!IsAppointmentFormUrl(target.Source?.ToString()))
+        {
+            target.CoreWebView2.Navigate(OfficialUrl);
+            browserSlotStatuses[slotIndex].Text = $"مرورگر {slotIndex + 1} | فرم در حال بازشدن؛ دوباره تکمیل را بزنید";
+            return;
+        }
+
+        List<ApplicantProfile> all = LocalData.LoadProfiles();
+        if (profile.AssignedBrowserSlot >= 0 && profile.AssignedBrowserSlot != slotIndex)
+        {
+            MessageBox.Show("این پرونده به مرورگر دیگری اختصاص دارد؛ ابتدا تخصیص قبلی را آزاد کنید.");
+            return;
+        }
+        ApplicantProfile? occupant = all.FirstOrDefault(p => p.AssignedBrowserSlot == slotIndex &&
+            p.Id != profile.Id && (p.Status is "در حال تکمیل" or "آماده تأیید" or "در انتظار ظرفیت"));
+        if (occupant != null || (browserSlotApplicantIds[slotIndex].HasValue && browserSlotApplicantIds[slotIndex] != profile.Id))
+        {
+            MessageBox.Show($"مرورگر {slotIndex + 1} هنوز پرونده دیگری دارد که باید تعیین تکلیف شود.");
+            return;
+        }
+
+        await browserSlotFillGate.WaitAsync();
+        try { await TransferProfileToBrowserSlotAsync(profile, target, slotIndex); }
+        finally { browserSlotFillGate.Release(); }
+    }
+
+    private async Task TransferProfileToBrowserSlotAsync(ApplicantProfile profile, WebView2 target, int slotIndex)
+    {
+        string slotName = $"مرورگر {slotIndex + 1}";
+        List<string> missing = FormSchema.Fields
+            .Where(x => x.Required && string.IsNullOrWhiteSpace(profile.Get(x.Name)))
+            .Select(x => x.Caption).ToList();
+        string birthDate = profile.Get("date_of_birth").Trim();
+        if (!DateTime.TryParseExact(birthDate, "yyyy/MM/dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
+            missing.Add("تاریخ تولد با قالب YYYY/MM/DD");
+        string returnDate = NormalizeDate(profile.Get("last_return_date_to_afghanistan"));
+        if (string.IsNullOrWhiteSpace(returnDate)) missing.Add("تاریخ آخرین بازگشت به افغانستان");
+        if (string.IsNullOrWhiteSpace(profile.DocumentPath) || !File.Exists(profile.DocumentPath))
+            missing.Add("فایل معتبر تذکره");
+        if (!string.IsNullOrWhiteSpace(profile.Get("email_address")) &&
+            !System.Net.Mail.MailAddress.TryCreate(profile.Get("email_address"), out _))
+            missing.Add("قالب ایمیل معتبر نیست");
+
+        if (missing.Count > 0)
+        {
+            profile.Status = "نیازمند بررسی";
+            profile.LastError = ShortError("موارد ناقص: " + string.Join("، ", missing));
+            profile.LastResult = $"{slotName}: اطلاعات ناقص بود؛ فرم پر نشد و هیچ ارسالی انجام نشد.";
+            profile.AssignedBrowserSlot = slotIndex;
+            SaveProfileObject(profile);
+            browserSlotStatuses[slotIndex].Text = $"{slotName} | پرونده ناقص؛ بررسی لازم است";
+            LocalData.Log("تکمیل چندمرورگری", $"{slotName}: پرونده {profile.Get("name")} ناقص بود.");
+            ReloadProfiles(); ReloadQueue(); ReloadBrowserSlotApplicantChoices();
+            MessageBox.Show($"پرونده کامل نیست:\n{string.Join("، ", missing)}", slotName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        profile.AttemptCount++;
+        profile.LastAttemptAt = DateTime.Now.ToString("O");
+        profile.LastError = "";
+        profile.LastResult = $"{slotName}: انتقال اطلاعات آغاز شد.";
+        profile.AssignedBrowserSlot = slotIndex;
+        SaveProfileObject(profile);
+        var values = new Dictionary<string, string>(profile.Values, StringComparer.OrdinalIgnoreCase);
+        values["last_return_date_to_afghanistan"] = returnDate;
+        string json = JsonSerializer.Serialize(values);
+        string script = """
+            (function(values) {
+              const form = document.querySelector('form.appointment-form');
+              if (!form) return 'FORM_NOT_FOUND';
+              let count = 0;
+              for (const [name, value] of Object.entries(values)) {
+                if (name.startsWith('__label:')) {
+                  const fieldName = name.substring(8);
+                  const select = form.elements.namedItem(fieldName);
+                  if (select && select.options) {
+                    const wanted = String(value).replace(/\s+/g, ' ').trim();
+                    const option = Array.from(select.options).find(o => o.textContent.replace(/\s+/g, ' ').trim() === wanted);
+                    if (option) {
+                      select.selectedIndex = option.index;
+                      select.dispatchEvent(new Event('input', {bubbles:true}));
+                      select.dispatchEvent(new Event('change', {bubbles:true}));
+                    }
+                  }
+                  continue;
+                }
+                const el = form.querySelector('[name="' + CSS.escape(name) + '"]');
+                if (!el || el.type === 'file' || el.type === 'hidden' || el.disabled) continue;
+                el.value = value;
+                el.dispatchEvent(new Event('input', {bubbles:true}));
+                el.dispatchEvent(new Event('change', {bubbles:true}));
+                count++;
+              }
+              if (typeof window.showSubOptions === 'function') window.showSubOptions();
+              return count;
+            })(__DATA__);
+            """.Replace("__DATA__", json);
+
+        try
+        {
+            string result = await target.CoreWebView2.ExecuteScriptAsync(script);
+            if (result.Contains("FORM_NOT_FOUND", StringComparison.Ordinal))
+                throw new InvalidOperationException("فرم appointment-form در این مرورگر پیدا نشد.");
+            await UploadDocumentToBrowserSlotAsync(target, profile.DocumentPath);
+
+            profile.Status = "آماده تأیید";
+            profile.LastError = "";
+            profile.LastResult = $"{slotName}: اطلاعات و فایل تذکره منتقل شدند؛ بازبینی، کلیک Submit و CAPTCHA فقط توسط اپراتور انجام شود.";
+            profile.AssignedBrowserSlot = slotIndex;
+            SaveProfileObject(profile);
+            browserSlotApplicantIds[slotIndex] = profile.Id;
+            browserSlotReceiptSaved[slotIndex] = false;
+            browserSlotLastSavedUrl[slotIndex] = null;
+            browserSlotReceiptRetryAfter[slotIndex] = DateTime.MinValue;
+            if (slotIndex == 0) SetActiveApplicant(profile.Id);
+            browserSlotStatuses[slotIndex].Text = $"{slotName} | {profile.Get("name")} | آماده بازبینی دستی";
+            LocalData.Log("تکمیل چندمرورگری", $"{slotName}: اطلاعات پرونده {profile.Get("name")} منتقل شد؛ هیچ دکمه ارسال یا CAPTCHA خودکار فعال نشد.");
+            ReloadProfiles(); ReloadQueue(); ReloadBrowserSlotApplicantChoices();
+            MessageBox.Show($"اطلاعات «{profile.Get("name")} {profile.Get("surname")}» و فایل تذکره به {slotName} منتقل شد.\n\nارسال انجام نشده است. در همین مرورگر اطلاعات را بازبینی کنید، دکمه رسمی سامانه را شخصاً بزنید و CAPTCHA را خودتان تکمیل کنید. پس از نمایش رسید، برنامه آن را به همین پرونده متصل می‌کند.",
+                slotName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            profile.Status = "نیازمند بررسی";
+            profile.LastError = ShortError(ex.Message);
+            profile.LastResult = $"{slotName}: انتقال اطلاعات کامل نشد؛ ارسال متوقف ماند.";
+            profile.AssignedBrowserSlot = slotIndex;
+            SaveProfileObject(profile);
+            browserSlotStatuses[slotIndex].Text = $"{slotName} | خطا؛ بررسی لازم است";
+            LocalData.Log("خطای تکمیل چندمرورگری", $"{slotName}: انتقال پرونده {profile.Get("name")} ناموفق بود: {ex.Message}");
+            ReloadProfiles(); ReloadQueue(); ReloadBrowserSlotApplicantChoices();
+            MessageBox.Show($"انتقال اطلاعات ناموفق بود:\n{ex.Message}", slotName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private static async Task UploadDocumentToBrowserSlotAsync(WebView2 target, string filePath)
+    {
+        if (target.CoreWebView2 == null) throw new InvalidOperationException("مرورگر انتخاب‌شده آماده نیست.");
+        string fullPath = Path.GetFullPath(filePath);
+        if (!File.Exists(fullPath)) throw new FileNotFoundException("فایل تذکره پیدا نشد.", fullPath);
+        await target.CoreWebView2.CallDevToolsProtocolMethodAsync("DOM.enable", "{}");
+        string doc = await target.CoreWebView2.CallDevToolsProtocolMethodAsync("DOM.getDocument", "{}");
+        using JsonDocument document = JsonDocument.Parse(doc);
+        int rootNodeId = document.RootElement.GetProperty("root").GetProperty("nodeId").GetInt32();
+        string query = JsonSerializer.Serialize(new { nodeId = rootNodeId, selector = "form.appointment-form input[type='file'][name='document_tazkira']" });
+        string found = await target.CoreWebView2.CallDevToolsProtocolMethodAsync("DOM.querySelector", query);
+        using JsonDocument queryResult = JsonDocument.Parse(found);
+        int nodeId = queryResult.RootElement.GetProperty("nodeId").GetInt32();
+        if (nodeId == 0) throw new InvalidOperationException("ورودی فایل document_tazkira پیدا نشد.");
+        await target.CoreWebView2.CallDevToolsProtocolMethodAsync("DOM.setFileInputFiles",
+            JsonSerializer.Serialize(new { nodeId, files = new[] { fullPath } }));
+        string verify = await target.CoreWebView2.ExecuteScriptAsync(
+            "(() => { const el=document.querySelector('form.appointment-form input[type=file][name=document_tazkira]'); return el && el.files && el.files.length ? 'OK' : 'EMPTY'; })()");
+        if (JsonSerializer.Deserialize<string>(verify) != "OK")
+            throw new InvalidOperationException("سامانه فایل تذکره را در ورودی فرم تأیید نکرد.");
+    }
+
+    private async Task CheckAdditionalSlotReceiptAsync(int slotIndex)
+    {
+        if (slotIndex <= 0 || slotIndex >= browserSlots.Length) return;
+        WebView2 target = browserSlots[slotIndex];
+        if (target.CoreWebView2 == null || browserSlotIsSavingReceipt[slotIndex]) return;
+        string? url = target.Source?.ToString();
+        if (!IsReceiptUrl(url) || browserSlotReceiptSaved[slotIndex] ||
+            DateTime.Now < browserSlotReceiptRetryAfter[slotIndex] ||
+            string.Equals(browserSlotLastSavedUrl[slotIndex], url, StringComparison.OrdinalIgnoreCase)) return;
+
+        browserSlotIsSavingReceipt[slotIndex] = true;
+        Guid? applicantId = browserSlotApplicantIds[slotIndex];
+        string folder = Path.Combine(LocalData.ReceiptsFolder,
+            DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + $"-Browser{slotIndex + 1}");
+        try
+        {
+            Directory.CreateDirectory(folder);
+            string htmlRaw = await target.CoreWebView2.ExecuteScriptAsync("document.documentElement ? document.documentElement.outerHTML : ''");
+            string textRaw = await target.CoreWebView2.ExecuteScriptAsync("document.body ? document.body.innerText : ''");
+            string html = JsonSerializer.Deserialize<string>(htmlRaw) ?? "";
+            string body = JsonSerializer.Deserialize<string>(textRaw) ?? "";
+            if (string.IsNullOrWhiteSpace(html)) throw new InvalidOperationException("محتوای HTML رسید خالی است.");
+            await File.WriteAllTextAsync(Path.Combine(folder, "receipt.html"), html, new UTF8Encoding(false));
+            await File.WriteAllTextAsync(Path.Combine(folder, "receipt.txt"),
+                $"Browser: {slotIndex + 1}\nApplicantId: {applicantId?.ToString() ?? "unassigned"}\nURL: {url}\nSaved: {DateTime.Now:O}\n\n{body}", new UTF8Encoding(false));
+            bool png = false, pdf = false;
+            try
+            {
+                await using var stream = new FileStream(Path.Combine(folder, "receipt.png"), FileMode.Create, FileAccess.Write, FileShare.None);
+                await target.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
+                png = true;
+            }
+            catch (Exception ex) { LocalData.Log("رسید", $"مرورگر {slotIndex + 1}: PNG ذخیره نشد: {ex.Message}"); }
+            try { pdf = await target.CoreWebView2.PrintToPdfAsync(Path.Combine(folder, "receipt.pdf")); }
+            catch (Exception ex) { LocalData.Log("رسید", $"مرورگر {slotIndex + 1}: PDF ذخیره نشد: {ex.Message}"); }
+            await File.WriteAllTextAsync(Path.Combine(folder, "receipt-info.txt"),
+                $"Browser: {slotIndex + 1}\nApplicantId: {applicantId?.ToString() ?? "unassigned"}\nURL: {url}\nHTML: yes\nTXT: yes\nPNG: {(png ? "yes" : "no")}\nPDF: {(pdf ? "yes" : "no")}", new UTF8Encoding(false));
+
+            browserSlotReceiptSaved[slotIndex] = true;
+            browserSlotLastSavedUrl[slotIndex] = url;
+            browserSlotReceiptRetryAfter[slotIndex] = DateTime.MinValue;
+            if (applicantId.HasValue)
+            {
+                ApplicantProfile? profile = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == applicantId.Value);
+                if (profile != null)
+                {
+                    profile.Status = "رسید ذخیره شد";
+                    profile.ReceiptFolder = folder;
+                    profile.LastError = "";
+                    profile.LastResult = $"رسید از مرورگر {slotIndex + 1} ذخیره شد.";
+                    SaveProfileObject(profile);
+                }
+            }
+            browserSlotApplicantIds[slotIndex] = null;
+            browserSlotStatuses[slotIndex].Text = $"مرورگر {slotIndex + 1} | رسید ذخیره شد";
+            LocalData.Log("رسید", $"رسید مرورگر {slotIndex + 1} بایگانی شد؛ پرونده {applicantId?.ToString() ?? "نامشخص"}؛ {folder}");
+            ReloadProfiles(); ReloadQueue(); ReloadBrowserSlotApplicantChoices();
+            ShowBalloon("رسید ذخیره شد", $"رسید مرورگر {slotIndex + 1} بایگانی شد.");
+        }
+        catch (Exception ex)
+        {
+            browserSlotReceiptRetryAfter[slotIndex] = DateTime.Now.AddMinutes(1);
+            browserSlotStatuses[slotIndex].Text = $"مرورگر {slotIndex + 1} | خطای ذخیره رسید؛ تلاش مجدد بعداً";
+            LocalData.Log("خطا", $"ذخیره رسید مرورگر {slotIndex + 1} ناموفق بود: {ex.Message}");
+        }
+        finally { browserSlotIsSavingReceipt[slotIndex] = false; }
+    }
+
+    private void OnAdditionalSlotNavigationStarting(int slotIndex, CoreWebView2NavigationStartingEventArgs e)
+    {
+        browserSlotReceiptSaved[slotIndex] = false;
+        browserSlotLastSavedUrl[slotIndex] = null;
+        browserSlotReceiptRetryAfter[slotIndex] = DateTime.MinValue;
+        if (IsReceiptUrl(e.Uri) && !browserSlotStatuses[slotIndex].IsDisposed)
+            browserSlotStatuses[slotIndex].Text = $"مرورگر {slotIndex + 1} | رسید شناسایی شد؛ بایگانی خودکار";
+    }
+
+    private async Task OnAdditionalSlotNavigationCompleted(int slotIndex, CoreWebView2NavigationCompletedEventArgs e)
+    {
+        if (browserSlotStatuses[slotIndex].IsDisposed) return;
+        if (!e.IsSuccess)
+        {
+            browserSlotStatuses[slotIndex].Text = $"مرورگر {slotIndex + 1} | خطای بارگذاری: {e.WebErrorStatus}";
+            LocalData.Log("خطای مرورگر", $"مرورگر {slotIndex + 1}: {e.WebErrorStatus}");
+            return;
+        }
+        string url = browserSlots[slotIndex].Source?.ToString() ?? "";
+        browserSlotStatuses[slotIndex].Text = IsReceiptUrl(url)
+            ? $"مرورگر {slotIndex + 1} | رسید شناسایی شد"
+            : $"مرورگر {slotIndex + 1} | آماده";
+        await CheckAdditionalSlotReceiptAsync(slotIndex);
+    }
+
     private async Task InitializeBrowserAsync()
     {
         try
@@ -3597,8 +3916,7 @@ internal sealed class MainForm : Form
         catch (Exception ex)
         {
             webReady = false;
-            globalStatus.Text = "● مرورگر در دسترس نیست";
-            dashboardBrowserStatus.Text = "● مرورگر داخلی در دسترس نیست";
+            globalStatus.Text = "● مرورگر در دسترس نیست";            dashboardBrowserStatus.Text = "● مرورگر داخلی در دسترس نیست";
             dashboardBrowserStatus.ForeColor = AppTheme.Red;
             LocalData.Log("خطا", "راه‌اندازی WebView2 ناموفق بود: " + ex.Message);
             MessageBox.Show("Microsoft Edge WebView2 Runtime برای مرورگر داخلی لازم است.\n\n" + ex.Message, "خطای مرورگر", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -3618,6 +3936,8 @@ internal sealed class MainForm : Form
                 CoreWebView2Environment environment = await CoreWebView2Environment.CreateAsync(null, userDataFolder, null);
                 await slot.EnsureCoreWebView2Async(environment);
                 slot.CoreWebView2.Settings.AreDevToolsEnabled = false;
+                slot.CoreWebView2.NavigationStarting += (_, args) => OnAdditionalSlotNavigationStarting(index, args);
+                slot.CoreWebView2.NavigationCompleted += async (_, args) => await OnAdditionalSlotNavigationCompleted(index, args);
 
                 int slotNumber = index + 1;
                 slot.CoreWebView2.NavigationStarting += (_, _) =>
@@ -3652,7 +3972,8 @@ internal sealed class MainForm : Form
             }
         }
 
-        LocalData.Log("مرورگرها", "راه‌اندازی نشست‌های مستقل مرورگرهای ۲ تا ۱۰ پایان یافت. پردازش صف فعلی همچنان فقط به مرورگر ۱ متصل است.");
+        ReloadBrowserSlotApplicantChoices();
+        LocalData.Log("مرورگرها", "۱۰ نشست مستقل آماده شدند؛ هر نشست امکان تخصیص یک پرونده مجزا و انتقال اطلاعات دارد. صف خودکار ترتیبی همچنان فقط از مرورگر ۱ استفاده می‌کند.");
     }
 
     private async Task NavigateOfficialAsync()
@@ -3766,9 +4087,10 @@ internal sealed class MainForm : Form
                 "HTML: yes" + Environment.NewLine + "TXT: yes" + Environment.NewLine + "PNG: " + (pngSaved ? "yes" : "no") + Environment.NewLine + "PDF: " + (pdfSaved ? "yes" : "no"), new UTF8Encoding(false));
 
             receiptSavedForCurrentPage = true; lastSavedUrl = url; receiptRetryAfter = DateTime.MinValue;
-            if (activeApplicantId.HasValue)
+            Guid? receiptApplicantId = activeApplicantId ?? browserSlotApplicantIds[0];
+            if (receiptApplicantId.HasValue)
             {
-                ApplicantProfile? active = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == activeApplicantId.Value);
+                ApplicantProfile? active = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == receiptApplicantId.Value);
                 if (active != null)
                 {
                     active.Status = "رسید ذخیره شد";
@@ -3777,7 +4099,8 @@ internal sealed class MainForm : Form
                     active.LastResult = "ثبت موفق؛ رسید در پوشه بایگانی ذخیره شد.";
                     SaveProfileObject(active);
                 }
-                SetActiveApplicant(null);
+                if (activeApplicantId == receiptApplicantId) SetActiveApplicant(null);
+                browserSlotApplicantIds[0] = null;
             }
             submissionFlowOpenedUtc = DateTime.MinValue;
             lastAvailabilityProbeUtc = DateTime.MinValue;
@@ -3968,6 +4291,11 @@ internal sealed class MainForm : Form
                 if (slot != null && !slot.IsDisposed) slot.Dispose();
         }
         base.Dispose(disposing);
+    }
+
+    private sealed record BrowserApplicantChoice(Guid Id, string Label)
+    {
+        public override string ToString() => Label;
     }
 
     private sealed class ProfileGridRow
