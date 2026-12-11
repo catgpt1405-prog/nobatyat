@@ -939,14 +939,52 @@ internal static class LocalData
         }
     }
 
+    private static void ValidateExistingProfilesFile()
+    {
+        if (!File.Exists(ProfilesFile)) return;
+
+        try
+        {
+            byte[] encrypted = File.ReadAllBytes(ProfilesFile);
+            byte[] plain = ProtectedData.Unprotect(encrypted, null, DataProtectionScope.CurrentUser);
+            _ = JsonSerializer.Deserialize<List<ApplicantProfile>>(plain,
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+                ?? throw new JsonException("فایل پرونده‌ها محتوای JSON معتبری ندارد.");
+        }
+        catch (Exception ex) when (ex is CryptographicException or JsonException or IOException or UnauthorizedAccessException)
+        {
+            Log("خطای حفاظت اطلاعات", "ذخیره متوقف شد؛ فایل فعلی پرونده‌ها قابل خواندن نیست و برای جلوگیری از بازنویسی اطلاعات حفظ شد: " + ex.Message);
+            throw new InvalidDataException("فایل پرونده‌های قبلی قابل خواندن نیست؛ برای جلوگیری از حذف اطلاعات، ذخیره انجام نشد. فایل اصلی را حفظ و نسخه پشتیبان را بررسی کنید.", ex);
+        }
+    }
+
     public static void SaveProfiles(List<ApplicantProfile> profiles)
     {
+        ArgumentNullException.ThrowIfNull(profiles);
+        Directory.CreateDirectory(Root);
+
+        // Never replace an existing store unless its encrypted contents can still be read.
+        // This protects applicant data when LoadProfiles had to fall back to an empty list.
+        ValidateExistingProfilesFile();
+
+        string backup = ProfilesFile + ".bak";
+        if (File.Exists(ProfilesFile))
+            File.Copy(ProfilesFile, backup, true);
+
         foreach (ApplicantProfile p in profiles) p.UpdatedAt = DateTime.Now.ToString("O");
         byte[] plain = JsonSerializer.SerializeToUtf8Bytes(profiles);
         byte[] encrypted = ProtectedData.Protect(plain, null, DataProtectionScope.CurrentUser);
         string temp = ProfilesFile + ".tmp";
-        File.WriteAllBytes(temp, encrypted);
-        File.Move(temp, ProfilesFile, true);
+        try
+        {
+            File.WriteAllBytes(temp, encrypted);
+            File.Move(temp, ProfilesFile, true);
+        }
+        finally
+        {
+            try { if (File.Exists(temp)) File.Delete(temp); }
+            catch (Exception ex) { Log("هشدار ذخیره", "پاک‌سازی فایل موقت پرونده‌ها ناموفق بود: " + ex.Message); }
+        }
     }
 
     public static void Log(string category, string message)
@@ -2880,14 +2918,22 @@ internal sealed class MainForm : Form
             if (activeApplicantId.HasValue)
             {
                 ApplicantProfile? failed = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == activeApplicantId.Value);
+                bool keepActiveForCapacityRetry = failed?.Status == "در انتظار ظرفیت";
+                bool keepActiveForUserConfirmation = failed?.Status == "آماده تأیید";
+
                 if (failed != null && failed.Status == "در حال تکمیل")
                 {
                     failed.Status = "نیازمند بررسی";
                     failed.LastError = ShortError(ex.Message);
-                    failed.LastResult = "خطا در آماده‌سازی؛ پرونده بعدی در صف بررسی می‌شود.";
+                    failed.LastResult = "خطا در آماده‌سازی؛ برای جلوگیری از ارسال تکراری، پرونده به بررسی دستی منتقل شد.";
                     SaveProfileObject(failed);
                 }
-                SetActiveApplicant(null);
+
+                // A transient monitoring error must not orphan a capacity-waiting profile.
+                // A prepared submission also stays active until the user resolves it.
+                if (!keepActiveForCapacityRetry && !keepActiveForUserConfirmation)
+                    SetActiveApplicant(null);
+
                 ReloadQueue(); ReloadProfiles();
             }
             queueRuntimeLabel.Text = "● خطا در چرخه صف؛ جزئیات در گزارش فعالیت ثبت شد";
