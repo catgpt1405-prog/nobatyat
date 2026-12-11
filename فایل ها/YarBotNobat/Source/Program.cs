@@ -947,9 +947,10 @@ internal static class LocalData
         {
             byte[] encrypted = File.ReadAllBytes(ProfilesFile);
             byte[] plain = ProtectedData.Unprotect(encrypted, null, DataProtectionScope.CurrentUser);
-            _ = JsonSerializer.Deserialize<List<ApplicantProfile>>(plain,
-                new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
-                ?? throw new JsonException("فایل پرونده‌ها محتوای JSON معتبری ندارد.");
+            List<ApplicantProfile>? existingProfiles = JsonSerializer.Deserialize<List<ApplicantProfile>>(plain,
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            if (existingProfiles == null || existingProfiles.Any(profile => profile == null))
+                throw new JsonException("ساختار فایل پرونده‌ها معتبر نیست یا شامل پرونده خالی است.");
         }
         catch (Exception ex) when (ex is CryptographicException or JsonException or IOException or UnauthorizedAccessException)
         {
