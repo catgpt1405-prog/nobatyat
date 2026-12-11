@@ -3815,7 +3815,10 @@ internal sealed class MainForm : Form
         if (!availabilityMonitorEnabled || availabilityMonitorBusy || IsDisposed) return;
         if (availabilityMonitorSlotIndex < 0)
         {
-            await ScanPreparedSlotsForCapacityAsync();
+            availabilityMonitorBusy = true;
+            try { await ScanPreparedSlotsForCapacityAsync(); }
+            catch (Exception ex) { LocalData.Log("خطای پایش ظرفیت", "بررسی مرورگرهای آماده ناموفق بود: " + ex.Message); }
+            finally { availabilityMonitorBusy = false; }
             if (availabilityMonitorSlotIndex < 0) return;
         }
         if (availabilityMonitorSlotIndex >= browserSlots.Length) return;
@@ -3874,7 +3877,7 @@ internal sealed class MainForm : Form
                   const form = document.querySelector('form.appointment-form');
                   const submit = form?.querySelector('#submitAppointment');
                   const captchaVisible = visible(document.getElementById("captchaModal")) ||
-                    visible(document.querySelector(".g-recaptcha, iframe[src*="recaptcha"], #g-recaptcha-response"));
+                    visible(document.querySelector('.g-recaptcha, iframe[src*="recaptcha"], #g-recaptcha-response'));
                   const formVisible = visible(form);
                   const submitVisible = visible(submit);
                   const submitEnabled = !!submit && !submit.disabled &&
@@ -4431,7 +4434,7 @@ internal sealed class MainForm : Form
 
     private async Task OnAdditionalSlotNavigationCompleted(int slotIndex, CoreWebView2NavigationCompletedEventArgs e)
     {
-        availabilityNavigationPending = false;
+        if (availabilityMonitorSlotIndex == slotIndex) availabilityNavigationPending = false;
         if (browserSlotStatuses[slotIndex].IsDisposed) return;
         if (!e.IsSuccess)
         {
@@ -4563,7 +4566,7 @@ internal sealed class MainForm : Form
 
     private async void OnNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
     {
-        availabilityNavigationPending = false;
+        if (availabilityMonitorSlotIndex == 0) availabilityNavigationPending = false;
         UpdateBrowserAddress();
         if (!e.IsSuccess)
         {
@@ -4583,6 +4586,8 @@ internal sealed class MainForm : Form
                 submissionFlowOpenedUtc = DateTime.MinValue;
                 ReloadQueue(); ReloadProfiles();
             }
+            if (availabilityMonitorEnabled && browserSlotApplicantIds[0].HasValue)
+                await HandleUnexpectedSlotPageAsync(0, browser.Source?.ToString() ?? "", e.WebErrorStatus);
             return;
         }
         await CheckReceiptRouteAsync();
