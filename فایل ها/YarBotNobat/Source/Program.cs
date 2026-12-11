@@ -4012,10 +4012,10 @@ internal sealed class MainForm : Form
         }
     }
 
-    private async Task<bool> EnsureBrowserSlotFormReadyAsync(int slotIndex)
+    private async Task<int> EnsureBrowserSlotFormReadyAsync(int slotIndex)
     {
         WebView2 target = browserSlots[slotIndex];
-        if (target?.CoreWebView2 == null) return false;
+        if (target?.CoreWebView2 == null) return 0;
         if (!IsAppointmentFormUrl(target.Source?.ToString()))
         {
             target.CoreWebView2.Navigate(OfficialUrl);
@@ -4052,11 +4052,9 @@ internal sealed class MainForm : Form
                         {
                             browserSlotStatuses[slotIndex].Text = $"مرورگر {slotIndex + 1} | ظرفیت بسته؛ پرونده تخصیص نیافت";
                             LocalData.Log("پایش ظرفیت", $"مرورگر {slotIndex + 1}: پس از تازه‌سازی، پیام ظرفیت تکمیل دیده شد؛ پرونده در صف باقی ماند.");
-                            if (availabilityMonitorEnabled && availabilityMonitorSlotIndex < 0)
-                                PrepareAvailabilityMonitorSlot(slotIndex);
-                            return false;
+                            return -1;
                         }
-                        return true;
+                        return 1;
                     }
                 }
                 catch (InvalidOperationException) { }
@@ -4065,7 +4063,7 @@ internal sealed class MainForm : Form
         }
         browserSlotStatuses[slotIndex].Text = $"مرورگر {slotIndex + 1} | فرم آماده نشد؛ پرونده تخصیص نیافت";
         LocalData.Log("پایش ظرفیت", $"مرورگر {slotIndex + 1}: فرم در مهلت ۲۵ ثانیه آماده نشد؛ پرونده‌ای به آن اختصاص نیافت.");
-        return false;
+        return 0;
     }
 
     private async Task PrepareAvailableBrowserBatchAsync(int watcherSlot, ApplicantProfile? sentinel)
@@ -4081,9 +4079,33 @@ internal sealed class MainForm : Form
         {
             if (!availabilityMonitorEnabled) break;
             if (browserSlotApplicantIds[slotIndex].HasValue) continue;
-            if (!await EnsureBrowserSlotFormReadyAsync(slotIndex))
+            int formState = await EnsureBrowserSlotFormReadyAsync(slotIndex);
+            if (formState <= 0)
             {
-                if (availabilityMonitorSlotIndex >= 0 && availabilityMonitorSlotIndex != watcherSlot) break;
+                if (formState < 0)
+                {
+                    if (slotIndex == watcherSlot && sentinel != null)
+                    {
+                        browserSlotApplicantIds[watcherSlot] = sentinel.Id;
+                        availabilityMonitorSlotIndex = watcherSlot;
+                    }
+                    else if (!browserSlotApplicantIds[watcherSlot].HasValue && sentinel != null)
+                    {
+                        sentinel.AssignedBrowserSlot = slotIndex;
+                        SaveProfileObject(sentinel);
+                        browserSlotApplicantIds[slotIndex] = sentinel.Id;
+                        availabilityMonitorSlotIndex = slotIndex;
+                    }
+                    else if (availabilityMonitorSlotIndex < 0)
+                        PrepareAvailabilityMonitorSlot(slotIndex);
+                    break;
+                }
+                if (slotIndex == watcherSlot)
+                {
+                    if (sentinel != null) browserSlotApplicantIds[watcherSlot] = sentinel.Id;
+                    availabilityMonitorSlotIndex = watcherSlot;
+                    break;
+                }
                 continue;
             }
             if (!availabilityMonitorEnabled) break;
