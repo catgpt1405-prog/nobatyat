@@ -3684,9 +3684,12 @@ internal sealed class MainForm : Form
             return;
         }
 
+        ApplicantProfile? priorActive = activeApplicantId.HasValue
+            ? LocalData.LoadProfiles().FirstOrDefault(p => p.Id == activeApplicantId.Value) : null;
         List<ApplicantProfile> queued = LocalData.LoadProfiles()
             .Where(p => (p.Status is "در صف" or "در انتظار") && p.AssignedBrowserSlot < 0)
             .OrderBy(p => p.CreatedAt).ToList();
+        if (queued.Count == 0 && priorActive?.Status == "در انتظار ظرفیت") queued.Add(priorActive);
         if (queued.Count == 0)
         {
             if (quiet)
@@ -3708,8 +3711,6 @@ internal sealed class MainForm : Form
             catch (Exception ex) { LocalData.Log("خطا", "خاموش‌کردن صف قدیمی هنگام شروع پایش چندمرورگری ناموفق بود: " + ex.Message); }
             UpdateAutoQueueToggleButton();
         }
-        ApplicantProfile? priorActive = activeApplicantId.HasValue
-            ? LocalData.LoadProfiles().FirstOrDefault(p => p.Id == activeApplicantId.Value) : null;
         if (activeApplicantId.HasValue)
         {
             ApplicantProfile? current = priorActive;
@@ -3773,14 +3774,17 @@ internal sealed class MainForm : Form
                 button.ForeColor = Color.White;
             }
         }
-        browserStatus.Text = availabilityMonitorEnabled
-            ? $"پایش ۲۴ ساعته فعال | دیده‌بان: مرورگر {Math.Max(1, availabilityMonitorSlotIndex + 1)}"
-            : "پایش ظرفیت متوقف است.";
+        browserStatus.Text = !availabilityMonitorEnabled
+            ? "پایش ظرفیت متوقف است."
+            : availabilityMonitorSlotIndex >= 0
+                ? $"پایش ۲۴ ساعته فعال | دیده‌بان: مرورگر {availabilityMonitorSlotIndex + 1}"
+                : "پایش ۲۴ ساعته فعال | منتظر آزادشدن یک مرورگر برای پایش";
     }
 
     private void PrepareAvailabilityMonitorSlot(int slotIndex)
     {
         if (!availabilityMonitorEnabled || slotIndex < 0 || slotIndex >= browserSlots.Length) return;
+        if (availabilityMonitorSlotIndex >= 0 && availabilityMonitorSlotIndex != slotIndex) return;
         if (browserSlotApplicantIds[slotIndex].HasValue) return;
         ApplicantProfile? sentinel = LocalData.LoadProfiles()
             .Where(p => (p.Status is "در صف" or "در انتظار") && p.AssignedBrowserSlot < 0)
