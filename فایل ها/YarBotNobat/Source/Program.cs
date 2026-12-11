@@ -1553,6 +1553,13 @@ internal sealed class MainForm : Form
         Font = AppTheme.Body; BackColor = AppTheme.Background;
         LocalData.Initialize();
         appSettings = AppSettingsStore.Load();
+        if (appSettings.AutoQueueEnabled)
+        {
+            appSettings.AutoQueueEnabled = false;
+            try { AppSettingsStore.Save(appSettings); }
+            catch (Exception ex) { LocalData.Log("خطا", "غیرفعال‌سازی صف خودکار قدیمی هنگام ارتقا ناموفق بود: " + ex.Message); }
+            LocalData.Log("ارتقای پایش", "صف قدیمی که ممکن بود بدون کنترل اپراتور Submit را فعال کند خاموش شد؛ شروع پایش جدید فقط با دکمه بخش مرورگر انجام می‌شود.");
+        }
         RecoverQueueStateAfterRestart();
         if (appSettings.StartWithWindows && !IsStartupEnabled())
         {
@@ -1600,7 +1607,7 @@ internal sealed class MainForm : Form
         clockTimer.Tick += (_, _) => UpdateClock();
         clockTimer.Start();
         queueTimer.Tick += async (_, _) => await AutoQueueTickAsync();
-        if (appSettings.AutoQueueEnabled) queueTimer.Start();
+        if (appSettings.AutoQueueEnabled && !appSettings.CapacityMonitorEnabled) queueTimer.Start();
         UpdateQueueRuntimeStatus();
         Shown += async (_, _) =>
         {
@@ -3703,14 +3710,6 @@ internal sealed class MainForm : Form
             return;
         }
 
-        if (appSettings.AutoQueueEnabled)
-        {
-            appSettings.AutoQueueEnabled = false;
-            queueTimer.Stop();
-            try { AppSettingsStore.Save(appSettings); }
-            catch (Exception ex) { LocalData.Log("خطا", "خاموش‌کردن صف قدیمی هنگام شروع پایش چندمرورگری ناموفق بود: " + ex.Message); }
-            UpdateAutoQueueToggleButton();
-        }
         if (activeApplicantId.HasValue)
         {
             ApplicantProfile? current = priorActive;
@@ -3730,6 +3729,14 @@ internal sealed class MainForm : Form
             SetActiveApplicant(null);
         }
 
+        if (appSettings.AutoQueueEnabled)
+        {
+            appSettings.AutoQueueEnabled = false;
+            queueTimer.Stop();
+            try { AppSettingsStore.Save(appSettings); }
+            catch (Exception ex) { LocalData.Log("خطا", "خاموش‌کردن صف قدیمی هنگام شروع پایش چندمرورگری ناموفق بود: " + ex.Message); }
+            UpdateAutoQueueToggleButton();
+        }
         availabilityMonitorEnabled = true;
         appSettings.CapacityMonitorEnabled = true;
         try { AppSettingsStore.Save(appSettings); }
