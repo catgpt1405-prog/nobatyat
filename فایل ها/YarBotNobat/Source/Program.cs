@@ -2730,6 +2730,7 @@ internal sealed class MainForm : Form
                 // An active/prepared record may have been submitted just before a crash.
                 // Do not queue it automatically; ask for review to avoid duplicate booking.
                 profile.Status = "نیازمند بررسی";
+                profile.AssignedBrowserSlot = -1;
                 changed = true;
                 LocalData.Log("بازیابی صف", "پرونده فعال یا آماده تأیید اجرای قبلی برای جلوگیری از ثبت تکراری به نیازمند بررسی منتقل شد.");
             }
@@ -2738,6 +2739,7 @@ internal sealed class MainForm : Form
                 // Resume the oldest capacity-waiting profile after restart, but never
                 // resume a prepared submission automatically (handled above as review).
                 profile.Status = "در صف";
+                profile.AssignedBrowserSlot = -1;
                 profile.LastResult = "صف پس از راه‌اندازی مجدد بازیابی شد؛ بررسی ظرفیت از سر گرفته می‌شود.";
                 changed = true;
             }
@@ -2839,7 +2841,7 @@ internal sealed class MainForm : Form
 
     private async Task AutoQueueTickAsync()
     {
-        if (!appSettings.AutoQueueEnabled || queueProcessingBusy || !webReady || browser.CoreWebView2 == null || IsDisposed)
+        if (availabilityMonitorEnabled || !appSettings.AutoQueueEnabled || queueProcessingBusy || !webReady || browser.CoreWebView2 == null || IsDisposed)
             return;
 
         queueProcessingBusy = true;
@@ -3638,6 +3640,21 @@ internal sealed class MainForm : Form
     {
         if (availabilityMonitorEnabled)
         {
+            if (availabilityMonitorSlotIndex >= 0 && availabilityMonitorSlotIndex < browserSlots.Length)
+            {
+                Guid? waitingId = browserSlotApplicantIds[availabilityMonitorSlotIndex];
+                ApplicantProfile? waiting = waitingId.HasValue
+                    ? LocalData.LoadProfiles().FirstOrDefault(p => p.Id == waitingId.Value && p.Status == "در انتظار ظرفیت")
+                    : null;
+                if (waiting != null)
+                {
+                    waiting.Status = "در صف";
+                    waiting.AssignedBrowserSlot = -1;
+                    waiting.LastResult = "پایش متوقف شد؛ پرونده بدون حذف اطلاعات به صف بازگشت.";
+                    SaveProfileObject(waiting);
+                    browserSlotApplicantIds[availabilityMonitorSlotIndex] = null;
+                }
+            }
             availabilityMonitorEnabled = false;
             availabilityMonitorSlotIndex = -1;
             availabilityMonitorBusy = false;
@@ -3655,7 +3672,7 @@ internal sealed class MainForm : Form
         }
 
         List<ApplicantProfile> queued = LocalData.LoadProfiles()
-            .Where(p => p.Status is "در صف" or "در انتظار")
+            .Where(p => (p.Status is "در صف" or "در انتظار") && p.AssignedBrowserSlot < 0)
             .OrderBy(p => p.CreatedAt).ToList();
         if (queued.Count == 0)
         {
@@ -3673,6 +3690,12 @@ internal sealed class MainForm : Form
         }
         if (activeApplicantId.HasValue)
         {
+            ApplicantProfile? current = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == activeApplicantId.Value);
+            if (current != null && current.Status is "آماده تأیید" or "در حال تکمیل")
+            {
+                MessageBox.Show("یک پرونده در مرورگر اصلی در انتظار تأیید یا تعیین نتیجه است. ابتدا همان پرونده را تعیین تکلیف کنید؛ سپس پایش چندمرورگری را شروع کنید.");
+                return;
+            }
             ApplicantProfile? oldActive = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == activeApplicantId.Value);
             if (oldActive != null && oldActive.Status == "در حال تکمیل")
             {
@@ -3718,7 +3741,7 @@ internal sealed class MainForm : Form
         if (!availabilityMonitorEnabled || slotIndex < 0 || slotIndex >= browserSlots.Length) return;
         if (browserSlotApplicantIds[slotIndex].HasValue) return;
         ApplicantProfile? sentinel = LocalData.LoadProfiles()
-            .Where(p => p.Status is "در صف" or "در انتظار")
+            .Where(p => (p.Status is "در صف" or "در انتظار") && p.AssignedBrowserSlot < 0)
             .OrderBy(p => p.CreatedAt).FirstOrDefault();
         if (sentinel != null)
         {
@@ -3863,7 +3886,7 @@ internal sealed class MainForm : Form
     private async Task PrepareAvailableBrowserBatchAsync(int watcherSlot, ApplicantProfile? sentinel)
     {
         List<ApplicantProfile> candidates = LocalData.LoadProfiles()
-            .Where(p => p.Status is "در صف" or "در انتظار")
+            .Where(p => (p.Status is "در صف" or "در انتظار") && p.AssignedBrowserSlot < 0)
             .OrderBy(p => p.CreatedAt).ToList();
         if (sentinel != null) candidates.Insert(0, sentinel);
 
@@ -3874,7 +3897,20 @@ internal sealed class MainForm : Form
             if (slotIndex == watcherSlot && sentinel != null)
             {
                 bool ok = await TransferProfileToBrowserSlotAsync(sentinel, browserSlots[slotIndex], slotIndex, false);
-                if (ok) prepared++; else reviewed++;
+                if (ok) prepared++;
+                else
+                {
+                    reviewed++;
+                    while (candidates.Count > 0)
+                    {
+                        ApplicantProfile candidate = candidates[0];
+                        candidates.RemoveAt(0);
+                        if (candidate.Status is not ("در صف" or "در انتظار") || candidate.AssignedBrowserSlot >= 0) continue;
+                        bool nextOk = await TransferProfileToBrowserSlotAsync(candidate, browserSlots[slotIndex], slotIndex, false);
+                        if (nextOk) { prepared++; break; }
+                        reviewed++;
+                    }
+                }
             }
             else
             {
