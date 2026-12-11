@@ -1471,6 +1471,8 @@ internal sealed class MainForm : Form
     private bool queueProcessingBusy;
     private DateTime lastAvailabilityProbeUtc = DateTime.MinValue;
     private int unavailableCheckCount;
+    private string lastAvailabilityLogState = "";
+    private DateTime lastAvailabilitySummaryLogUtc = DateTime.MinValue;
     private DateTime submissionFlowOpenedUtc = DateTime.MinValue;
     private DateTime lastPowerRequestUtc = DateTime.MinValue;
     private readonly NotifyIcon tray = new() { Icon = SystemIcons.Application, Text = "یار بات نوبت", Visible = true };
@@ -2813,6 +2815,9 @@ internal sealed class MainForm : Form
             if (capacityFull || !formReady)
             {
                 unavailableCheckCount++;
+                string currentAvailabilityState = capacityFull ? "ظرفیت تکمیل" : "فرم هنوز آماده نیست";
+                bool availabilityStateChanged = !string.Equals(lastAvailabilityLogState, currentAvailabilityState, StringComparison.Ordinal);
+                bool summaryLogDue = DateTime.UtcNow - lastAvailabilitySummaryLogUtc >= TimeSpan.FromSeconds(30);
                 if (capacityFull)
                 {
                     if (activeWaitingCapacity == null)
@@ -2824,13 +2829,22 @@ internal sealed class MainForm : Form
                         SaveProfileObject(next);
                         SetActiveApplicant(next.Id);
                         activeWaitingCapacity = next;
-                        LocalData.Log("پایش ظرفیت", $"پیام تکمیل ظرفیت شناسایی شد؛ پرونده {next.Get("name")} تا بازشدن ظرفیت حفظ شد.");
                     }
                     queueRuntimeLabel.Text = $"● ظرفیت تکمیل است؛ بررسی هر ۲ ثانیه ({unavailableCheckCount}/{RefreshAfterAvailabilityChecks})";
                 }
                 else
                 {
                     queueRuntimeLabel.Text = $"● فرم هنوز آماده نیست؛ بررسی هر ۲ ثانیه ({unavailableCheckCount}/{RefreshAfterAvailabilityChecks})";
+                }
+
+                if (availabilityStateChanged || summaryLogDue)
+                {
+                    string detail = capacityFull
+                        ? $"پیام تکمیل ظرفیت شناسایی شد؛ پرونده {next.Get("name")} حفظ شده است. بررسی شماره {unavailableCheckCount}."
+                        : $"فرم رسمی هنوز آماده نیست؛ بررسی شماره {unavailableCheckCount}.";
+                    LocalData.Log(capacityFull ? "پایش ظرفیت" : "پایش سامانه", detail);
+                    lastAvailabilityLogState = currentAvailabilityState;
+                    lastAvailabilitySummaryLogUtc = DateTime.UtcNow;
                 }
 
                 if (unavailableCheckCount >= RefreshAfterAvailabilityChecks)
@@ -2845,6 +2859,12 @@ internal sealed class MainForm : Form
             }
 
             unavailableCheckCount = 0;
+            if (!string.IsNullOrEmpty(lastAvailabilityLogState))
+            {
+                LocalData.Log("پایش ظرفیت", $"وضعیت سامانه تغییر کرد؛ فرم آماده تشخیص داده شد و پرونده {next.Get("name")} برای تکمیل آماده است.");
+            }
+            lastAvailabilityLogState = "";
+            lastAvailabilitySummaryLogUtc = DateTime.MinValue;
             next.Status = "در حال تکمیل";
             next.LastError = "";
             next.LastResult = "سامانه در دسترس است؛ آماده‌سازی پرونده آغاز شد.";
