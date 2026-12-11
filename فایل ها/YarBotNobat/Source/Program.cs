@@ -2014,7 +2014,7 @@ internal sealed class MainForm : Form
         AddGridColumn(queueGrid, "Status", "وضعیت", 13);
         AddGridColumn(queueGrid, "Note", "یادداشت", 18);
         AddGridColumn(queueGrid, "Error", "آخرین خطا / نتیجه", 24);        page.Controls.Add(queueGrid, 0, 1);
-        page.Controls.Add(new Label { Text = "هر بار فقط یک پرونده در یک نشست مرورگر پردازش می‌شود. پس از خطای پرونده، علت در پرونده ثبت و مورد بعدی آماده می‌شود. در صورت پیام تکمیل ظرفیت، همان پرونده در انتظار ظرفیت می‌ماند و هر چهار بررسی یک‌بار صفحه تازه‌سازی می‌شود. CAPTCHA طبق کنترل رسمی سامانه نیازمند تأیید معتبر است.", Dock = DockStyle.Fill, ForeColor = AppTheme.Muted, Font = AppTheme.Small, TextAlign = ContentAlignment.MiddleRight }, 0, 2);
+        page.Controls.Add(new Label { Text = "برای پایش گروهی، از دکمه «شروع پایش ظرفیت ۲۴ ساعته» در بخش مرورگر استفاده کنید. یک مرورگر دیده‌بان هر ۲ ثانیه وضعیت را بررسی می‌کند؛ با بازشدن ظرفیت، پرونده‌های صف در مرورگرهای آزاد آماده می‌شوند. خطاهای شخصی در همان پرونده ذخیره می‌شوند. ارسال نهایی و CAPTCHA در هر مرورگر باید توسط اپراتور انجام شود.", Dock = DockStyle.Fill, ForeColor = AppTheme.Muted, Font = AppTheme.Small, TextAlign = ContentAlignment.MiddleRight }, 0, 2);
         ReloadQueue();
         return page;
     }
@@ -2032,7 +2032,7 @@ internal sealed class MainForm : Form
         toolbar.Controls.Add(MakeButton("ذخیره دستی رسید", false, 140, async (_, _) => await SaveCurrentPageManuallyAsync()));
         toolbar.Controls.Add(MakeButton("راهنمای ارسال", false, 125, (_, _) => ShowSubmitGuidance()));
         toolbar.Controls.Add(browserStatus);
-        toolbar.Controls.Add(new Label { AutoSize = true, ForeColor = AppTheme.Amber, Font = AppTheme.Small, Padding = new Padding(8, 10, 0, 0), Text = "هر مرورگر پرونده مستقل دارد؛ انتقال اطلاعات جداگانه است و ارسال نهایی و CAPTCHA در همه مرورگرها دستی می‌ماند. صف خودکار ترتیبی همچنان فقط از مرورگر ۱ استفاده می‌کند." });
+        toolbar.Controls.Add(new Label { AutoSize = true, ForeColor = AppTheme.Amber, Font = AppTheme.Small, Padding = new Padding(8, 10, 0, 0), Text = "با شروع پایش ۲۴ ساعته، مرورگر دیده‌بان هر ۲ ثانیه ظرفیت را بررسی می‌کند و هنگام بازشدن، پرونده‌ها را در مرورگرهای آزاد آماده می‌کند. ارسال نهایی و CAPTCHA دستی است." });
         page.Controls.Add(toolbar, 0, 0);
 
         var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5, RowCount = 2, BackColor = AppTheme.Background, Padding = new Padding(0), Margin = new Padding(0) };
@@ -2202,14 +2202,14 @@ internal sealed class MainForm : Form
         guide.Dock = DockStyle.Top; guide.Height = 315; guide.Padding = new Padding(22);
         guide.Controls.Add(new Label
         {
-            Text = "• صف با یک نشست مرورگر و یک پرونده فعال کار می‌کند؛ پرونده بعدی پس از نتیجه پرونده فعلی آماده می‌شود.\n" +
+            Text = "• پایش جدید از بخش مرورگر و با دکمه «شروع پایش ظرفیت ۲۴ ساعته» آغاز می‌شود؛ مرورگر دیده‌بان هر ۲ ثانیه DOM صفحه را بررسی می‌کند.\n" +
                    "• اگر اطلاعات یک پرونده ناقص یا انتقال آن ناموفق باشد، علت در همان پرونده ذخیره و مورد بعدی بررسی می‌شود.\n" +
                    "• برنامه با بستن پنجره به نوار اعلان‌ها می‌رود؛ برای خروج کامل از منوی آیکون کنار ساعت استفاده کنید.\n" +
                    "• برنامه هنگام اجرا مانع Sleep خودکار ویندوز می‌شود؛ خاموش‌شدن رایانه یا قطع اینترنت را نمی‌تواند جبران کند.\n" +
                    "• اجرای خودکار هنگام ورود ویندوز فعال است و برنامه را پس از ورود کاربر به‌صورت پس‌زمینه اجرا می‌کند. روشن‌شدن پس از قطع برق به تنظیمات BIOS/UEFI بستگی دارد.\n" +
                    "• رسید در مرورگر داخلی پایش و پس از شناسایی ذخیره می‌شود.\n" +
                    "• Run.vbs از کل دسکتاپ تصویر می‌گیرد؛ تصویر ممکن است پنجره‌ها و اطلاعات دیگر را نیز شامل شود.\n" +
-                   "• هنگام پیام تکمیل ظرفیت، همان پرونده در انتظار می‌ماند؛ محتوای صفحه هر ۲ ثانیه بررسی می‌شود و در صورت ادامه نبود فرم، پس از حدود ۳۰ ثانیه یک‌بار صفحه تازه‌سازی می‌شود. این نسخه چند درخواست هم‌زمان یا پنجره‌های موازی نمی‌فرستد. CAPTCHA موجود در فرم ذخیره‌شده همچنان به تأیید معتبر نیاز دارد.",
+                   "• بررسی DOM هر ۲ ثانیه به‌تنهایی درخواست تازه به سرور نیست؛ صفحه دیده‌بان در صورت نبود فرم آماده پس از حدود ۳۰ ثانیه تازه‌سازی می‌شود. هنگام بازشدن ظرفیت، نشست‌های آزاد به‌ترتیب تازه‌سازی و آماده می‌شوند. ارسال نهایی و CAPTCHA فقط با اقدام کاربر انجام می‌شود.",
             AutoSize = true, MaximumSize = new Size(1050, 0), Location = new Point(22, 75),
             ForeColor = AppTheme.Text, Font = AppTheme.Body
         });
@@ -2815,13 +2815,13 @@ internal sealed class MainForm : Form
     {
         if (autoQueueToggleButton.IsDisposed) return;
         bool enabled = appSettings.AutoQueueEnabled;
-        autoQueueToggleButton.Text = enabled ? "■ توقف خودکار" : "▶ شروع خودکار";
+        autoQueueToggleButton.Text = enabled ? "■ توقف صف ترتیبی" : "▶ شروع صف ترتیبی";
         autoQueueToggleButton.BackColor = enabled ? Color.FromArgb(190, 45, 55) : AppTheme.Green;
         autoQueueToggleButton.ForeColor = Color.White;
         autoQueueToggleButton.FlatAppearance.MouseOverBackColor = enabled
             ? Color.FromArgb(155, 35, 45)
             : Color.FromArgb(12, 118, 78);
-        autoQueueToggleButton.AccessibleName = enabled ? "توقف پردازش خودکار صف" : "شروع پردازش خودکار صف";
+        autoQueueToggleButton.AccessibleName = enabled ? "توقف صف ترتیبی قدیمی" : "شروع صف ترتیبی قدیمی";
     }
     private void UpdateQueueRuntimeStatus()
     {
