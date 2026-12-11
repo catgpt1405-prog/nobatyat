@@ -1391,7 +1391,7 @@ internal sealed class MainForm : Form
     private const string ReceiptPath = "/appointmetn_teckit";
     private const uint EsContinuous = 0x80000000;
     private const uint EsSystemRequired = 0x00000001;
-    private const int AvailabilityProbeIntervalSeconds = 15;
+    private const int AvailabilityProbeIntervalSeconds = 5;
     private const int RefreshAfterAvailabilityChecks = 4;
     private const byte VkLWin = 0x5B;
     private const byte VkR = 0x52;
@@ -2049,7 +2049,7 @@ internal sealed class MainForm : Form
                    "• اجرای خودکار هنگام ورود ویندوز فعال است و برنامه را پس از ورود کاربر به‌صورت پس‌زمینه اجرا می‌کند. روشن‌شدن پس از قطع برق به تنظیمات BIOS/UEFI بستگی دارد.\n" +
                    "• رسید در مرورگر داخلی پایش و پس از شناسایی ذخیره می‌شود.\n" +
                    "• Run.vbs از کل دسکتاپ تصویر می‌گیرد؛ تصویر ممکن است پنجره‌ها و اطلاعات دیگر را نیز شامل شود.\n" +
-                   "• هنگام پیام تکمیل ظرفیت، همان پرونده در انتظار می‌ماند؛ پایش با فاصله ۱۵ ثانیه انجام و پس از چهار بررسی یک‌بار صفحه تازه‌سازی می‌شود. این نسخه چند درخواست هم‌زمان یا پنجره‌های موازی نمی‌فرستد. CAPTCHA موجود در فرم ذخیره‌شده همچنان به تأیید معتبر نیاز دارد.",
+                   "• هنگام پیام تکمیل ظرفیت، همان پرونده در انتظار می‌ماند؛ پایش با فاصله ۵ ثانیه انجام و پس از چهار بررسی یک‌بار صفحه تازه‌سازی می‌شود. این نسخه چند درخواست هم‌زمان یا پنجره‌های موازی نمی‌فرستد. CAPTCHA موجود در فرم ذخیره‌شده همچنان به تأیید معتبر نیاز دارد.",
             AutoSize = true, MaximumSize = new Size(1050, 0), Location = new Point(22, 75),
             ForeColor = AppTheme.Text, Font = AppTheme.Body
         });
@@ -2685,7 +2685,7 @@ internal sealed class MainForm : Form
             }
         }
         queueRuntimeLabel.Text = appSettings.AutoQueueEnabled
-            ? "● صف خودکار فعال | بررسی فرم هر ۱۵ ثانیه؛ تازه‌سازی پس از ۴ بررسی"
+            ? "● صف خودکار فعال | بررسی فرم هر ۵ ثانیه؛ تازه‌سازی پس از ۴ بررسی"
             : "● صف خودکار متوقف است";
         queueRuntimeLabel.ForeColor = appSettings.AutoQueueEnabled ? AppTheme.Green : AppTheme.Muted;
     }
