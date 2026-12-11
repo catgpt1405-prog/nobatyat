@@ -1488,6 +1488,8 @@ internal sealed class MainForm : Form
     private readonly DataGridView receiptsGrid = CreateGrid();
     private readonly DataGridView logsGrid = CreateGrid();
     private readonly WebView2 browser = new() { Dock = DockStyle.Fill };
+    private readonly WebView2[] browserSlots = new WebView2[10];
+    private readonly Label[] browserSlotStatuses = new Label[10];
     private readonly Panel pageHost = new() { Dock = DockStyle.Fill, BackColor = AppTheme.Background };
     private readonly Dictionary<string, Control> pageCache = new(StringComparer.OrdinalIgnoreCase);
     private Label dashboardBrowserStatus = new() { AutoSize = true, Font = new Font("Segoe UI", 10, FontStyle.Bold), ForeColor = AppTheme.Amber };
@@ -1530,6 +1532,7 @@ internal sealed class MainForm : Form
     public MainForm(bool hidden)
     {
         startHidden = hidden;
+        browserSlots[0] = browser;
         Text = "یار بات نوبت | مدیریت هوشمند پرونده‌ها | نسخه ۲.۳.۲";
         Width = 1400; Height = 900; MinimumSize = new Size(1040, 690);
         StartPosition = FormStartPosition.CenterScreen;
@@ -1971,17 +1974,61 @@ internal sealed class MainForm : Form
     private Control BuildBrowserPage()
     {
         var page = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = new Padding(0, 6, 4, 8), BackColor = AppTheme.Background };
-        page.RowStyles.Add(new RowStyle(SizeType.Absolute, 88));
+        page.RowStyles.Add(new RowStyle(SizeType.Absolute, 92));
         page.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         var toolbar = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = true, BackColor = AppTheme.Background, AutoScroll = true };
-        toolbar.Controls.Add(MakeButton("بازکردن فرم رسمی", true, 150, async (_, _) => await NavigateOfficialAsync()));
+        toolbar.Controls.Add(MakeButton("بازکردن فرم رسمی در مرورگر ۱", true, 190, async (_, _) => await NavigateOfficialAsync()));
         toolbar.Controls.Add(MakeButton("تکمیل پرونده انتخاب‌شده", false, 190, async (_, _) => await FillSelectedProfileAsync()));
         toolbar.Controls.Add(MakeButton("بازکردن تأیید امنیتی", true, 170, async (_, _) => await OpenCaptchaForCurrentFormAsync()));
         toolbar.Controls.Add(MakeButton("ذخیره دستی رسید", false, 140, async (_, _) => await SaveCurrentPageManuallyAsync()));
         toolbar.Controls.Add(MakeButton("راهنمای ارسال", false, 125, (_, _) => ShowSubmitGuidance()));
         toolbar.Controls.Add(browserStatus);
+        toolbar.Controls.Add(new Label { AutoSize = true, ForeColor = AppTheme.Amber, Font = AppTheme.Small, Padding = new Padding(8, 10, 0, 0), Text = "توجه: فعلاً صف و تکمیل پرونده فقط به مرورگر ۱ متصل است؛ مرورگرهای ۲ تا ۱۰ نشست مستقل دارند." });
         page.Controls.Add(toolbar, 0, 0);
-        browser.Margin = new Padding(0); page.Controls.Add(browser, 0, 1);
+
+        var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5, RowCount = 2, BackColor = AppTheme.Background, Padding = new Padding(0), Margin = new Padding(0) };
+        for (int column = 0; column < 5; column++)
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 20));
+        for (int row = 0; row < 2; row++)
+            grid.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+
+        for (int index = 0; index < browserSlots.Length; index++)
+        {
+            WebView2 view = index == 0 ? browser : new WebView2();
+            browserSlots[index] = view;
+            var status = new Label
+            {
+                Dock = DockStyle.Fill,
+                Text = $"مرورگر {index + 1} | در انتظار راه‌اندازی",
+                TextAlign = ContentAlignment.MiddleRight,
+                Font = AppTheme.Small,
+                ForeColor = AppTheme.Text,
+                BackColor = AppTheme.SurfaceAlt,
+                Padding = new Padding(4, 0, 4, 0),
+                AutoEllipsis = true
+            };
+            browserSlotStatuses[index] = status;
+
+            var tile = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 1,
+                RowCount = 2,
+                Margin = new Padding(3),
+                Padding = new Padding(2),
+                BackColor = AppTheme.Surface,
+                CellBorderStyle = TableLayoutPanelCellBorderStyle.Single
+            };
+            tile.RowStyles.Add(new RowStyle(SizeType.Absolute, 25));
+            tile.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            view.Dock = DockStyle.Fill;
+            view.Margin = new Padding(0);
+            tile.Controls.Add(status, 0, 0);
+            tile.Controls.Add(view, 0, 1);
+            grid.Controls.Add(tile, index % 5, index / 5);
+        }
+
+        page.Controls.Add(grid, 0, 1);
         return page;
     }
 
@@ -3545,6 +3592,7 @@ internal sealed class MainForm : Form
             dashboardBrowserStatus.ForeColor = AppTheme.Green;
             LocalData.Log("برنامه", "مرورگر داخلی WebView2 آماده شد.");
             await NavigateOfficialAsync();
+            await InitializeAdditionalBrowsersAsync();
         }
         catch (Exception ex)
         {
@@ -3555,6 +3603,56 @@ internal sealed class MainForm : Form
             LocalData.Log("خطا", "راه‌اندازی WebView2 ناموفق بود: " + ex.Message);
             MessageBox.Show("Microsoft Edge WebView2 Runtime برای مرورگر داخلی لازم است.\n\n" + ex.Message, "خطای مرورگر", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
+    }
+
+    private async Task InitializeAdditionalBrowsersAsync()
+    {
+        for (int index = 1; index < browserSlots.Length; index++)
+        {
+            WebView2 slot = browserSlots[index];
+            Label status = browserSlotStatuses[index];
+            try
+            {
+                string userDataFolder = Path.Combine(LocalData.RootFolder, "BrowserProfiles", $"Browser{index + 1}");
+                Directory.CreateDirectory(userDataFolder);
+                CoreWebView2Environment environment = await CoreWebView2Environment.CreateAsync(null, userDataFolder, null);
+                await slot.EnsureCoreWebView2Async(environment);
+                slot.CoreWebView2.Settings.AreDevToolsEnabled = false;
+
+                int slotNumber = index + 1;
+                slot.CoreWebView2.NavigationStarting += (_, _) =>
+                {
+                    if (!status.IsDisposed) status.Text = $"مرورگر {slotNumber} | در حال بارگذاری...";
+                };
+                slot.CoreWebView2.NavigationCompleted += (_, args) =>
+                {
+                    if (status.IsDisposed) return;
+                    status.Text = args.IsSuccess
+                        ? $"مرورگر {slotNumber} | آماده"
+                        : $"مرورگر {slotNumber} | خطای بارگذاری: {args.WebErrorStatus}";
+                };
+                slot.CoreWebView2.SourceChanged += (_, _) =>
+                {
+                    if (status.IsDisposed) return;
+                    string address = slot.Source?.ToString() ?? "";
+                    if (Uri.TryCreate(address, UriKind.Absolute, out Uri? uri))
+                        status.Text = $"مرورگر {slotNumber} | {uri.Host}{uri.AbsolutePath}";
+                };
+
+                status.Text = $"مرورگر {slotNumber} | در حال بازکردن سامانه...";
+                slot.CoreWebView2.Navigate(OfficialUrl);
+                // Stagger initial navigations so ten WebView2 instances do not hit
+                // the appointment portal at precisely the same moment.
+                await Task.Delay(750);
+            }
+            catch (Exception ex)
+            {
+                status.Text = $"مرورگر {index + 1} | راه‌اندازی ناموفق";
+                LocalData.Log("خطای مرورگر", $"راه‌اندازی نشست مستقل مرورگر {index + 1} ناموفق بود: {ex.Message}");
+            }
+        }
+
+        LocalData.Log("مرورگرها", "راه‌اندازی نشست‌های مستقل مرورگرهای ۲ تا ۱۰ پایان یافت. پردازش صف فعلی همچنان فقط به مرورگر ۱ متصل است.");
     }
 
     private async Task NavigateOfficialAsync()
@@ -3865,7 +3963,9 @@ internal sealed class MainForm : Form
         if (disposing)
         {
             routeTimer.Dispose(); clockTimer.Dispose(); queueTimer.Dispose(); SetThreadExecutionState(EsContinuous);
-            tray.Visible = false; tray.Dispose(); browser.Dispose();
+            tray.Visible = false; tray.Dispose();
+            foreach (WebView2 slot in browserSlots)
+                if (slot != null && !slot.IsDisposed) slot.Dispose();
         }
         base.Dispose(disposing);
     }
