@@ -1391,8 +1391,8 @@ internal sealed class MainForm : Form
     private const string ReceiptPath = "/appointmetn_teckit";
     private const uint EsContinuous = 0x80000000;
     private const uint EsSystemRequired = 0x00000001;
-    private const int AvailabilityProbeIntervalSeconds = 5;
-    private const int RefreshAfterAvailabilityChecks = 4;
+    private const int AvailabilityProbeIntervalSeconds = 2;
+    private const int RefreshAfterAvailabilityChecks = 15;
     private const byte VkLWin = 0x5B;
     private const byte VkR = 0x52;
     private const byte VkControl = 0x11;
@@ -2049,7 +2049,7 @@ internal sealed class MainForm : Form
                    "• اجرای خودکار هنگام ورود ویندوز فعال است و برنامه را پس از ورود کاربر به‌صورت پس‌زمینه اجرا می‌کند. روشن‌شدن پس از قطع برق به تنظیمات BIOS/UEFI بستگی دارد.\n" +
                    "• رسید در مرورگر داخلی پایش و پس از شناسایی ذخیره می‌شود.\n" +
                    "• Run.vbs از کل دسکتاپ تصویر می‌گیرد؛ تصویر ممکن است پنجره‌ها و اطلاعات دیگر را نیز شامل شود.\n" +
-                   "• هنگام پیام تکمیل ظرفیت، همان پرونده در انتظار می‌ماند؛ پایش با فاصله ۵ ثانیه انجام و پس از چهار بررسی یک‌بار صفحه تازه‌سازی می‌شود. این نسخه چند درخواست هم‌زمان یا پنجره‌های موازی نمی‌فرستد. CAPTCHA موجود در فرم ذخیره‌شده همچنان به تأیید معتبر نیاز دارد.",
+                   "• هنگام پیام تکمیل ظرفیت، همان پرونده در انتظار می‌ماند؛ محتوای صفحه هر ۲ ثانیه بررسی می‌شود و در صورت ادامه نبود فرم، پس از حدود ۳۰ ثانیه یک‌بار صفحه تازه‌سازی می‌شود. این نسخه چند درخواست هم‌زمان یا پنجره‌های موازی نمی‌فرستد. CAPTCHA موجود در فرم ذخیره‌شده همچنان به تأیید معتبر نیاز دارد.",
             AutoSize = true, MaximumSize = new Size(1050, 0), Location = new Point(22, 75),
             ForeColor = AppTheme.Text, Font = AppTheme.Body
         });
@@ -2685,7 +2685,7 @@ internal sealed class MainForm : Form
             }
         }
         queueRuntimeLabel.Text = appSettings.AutoQueueEnabled
-            ? "● صف خودکار فعال | بررسی فرم هر ۵ ثانیه؛ تازه‌سازی پس از ۴ بررسی"
+            ? "● صف خودکار فعال | بررسی فرم هر ۲ ثانیه؛ تازه‌سازی پشتیبان حدود ۳۰ ثانیه"
             : "● صف خودکار متوقف است";
         queueRuntimeLabel.ForeColor = appSettings.AutoQueueEnabled ? AppTheme.Green : AppTheme.Muted;
     }
@@ -2760,8 +2760,8 @@ internal sealed class MainForm : Form
                 return;
             }
 
-            // Network polling is deliberately throttled. Four observations are made before
-            // one page reload; this avoids parallel tabs and excessive requests to the portal.
+            // Probe the already-loaded DOM every two seconds. A slow fallback reload keeps
+            // server-rendered pages fresh without repeatedly interrupting the form.
             if (DateTime.UtcNow - lastAvailabilityProbeUtc < TimeSpan.FromSeconds(AvailabilityProbeIntervalSeconds))
                 return;
             lastAvailabilityProbeUtc = DateTime.UtcNow;
@@ -2776,16 +2776,32 @@ internal sealed class MainForm : Form
                     /no appointments? available/i,
                     /no (appointment )?slots? available/i,
                     /all appointments? (are )?booked/i,
-                    /ظرفیت.{0,24}(تکمیل|پر)/,
-                    /تکمیل.{0,24}ظرفیت/,
-                    /نوبت.{0,24}(موجود نیست|تکمیل|پر شده)/,
-                    /(موجود نیست|تکمیل|پر شده).{0,24}نوبت/
+                    /no availability/i,
+                    /appointments? (are )?currently unavailable/i,
+                    /not accepting appointments/i,
+                    /booking (is )?closed/i,
+                    /registration (is )?closed/i,
+                    /all slots? (are )?booked/i,
+                    /ظرفیت.{0,32}(تکمیل|پر)/,
+                    /تکمیل.{0,32}ظرفیت/,
+                    /ظرفیت پذیرش.{0,24}(تکمیل|پر)/,
+                    /نوبت.{0,32}(موجود نیست|تکمیل|پر شده|نداریم)/,
+                    /(موجود نیست|تکمیل|پر شده|نداریم).{0,32}نوبت/,
+                    /نوبت.?دهی.{0,24}(بسته|غیرفعال)/,
+                    /در حال حاضر.{0,24}(نوبت|ظرفیت).{0,24}(نیست|ندارد|تکمیل)/
                   ];
                   const full = capacityPatterns.some(p => p.test(text));
                   const form = document.querySelector('form.appointment-form');
                   const submit = form?.querySelector('#submitAppointment');
-                  const ready = !!form && !!submit && form.getBoundingClientRect().width > 0;
-                  return { full, ready, title: document.title || '' };
+                  const visible = el => {
+                    if (!el) return false;
+                    const style = window.getComputedStyle(el);
+                    const rect = el.getBoundingClientRect();
+                    return style.display !== 'none' && style.visibility !== 'hidden' &&
+                           Number(style.opacity || 1) > 0 && rect.width > 0 && rect.height > 0;
+                  };
+                  const ready = visible(form) && visible(submit);
+                  return { full, ready, title: document.title || '', url: location.href };
                 })()
                 """;
 
@@ -2809,20 +2825,20 @@ internal sealed class MainForm : Form
                         SetActiveApplicant(next.Id);
                         activeWaitingCapacity = next;
                     }
-                    queueRuntimeLabel.Text = $"● ظرفیت تکمیل است؛ بررسی {unavailableCheckCount} از {RefreshAfterAvailabilityChecks}";
+                    queueRuntimeLabel.Text = $"● ظرفیت تکمیل است؛ بررسی هر ۲ ثانیه ({unavailableCheckCount}/{RefreshAfterAvailabilityChecks})";
                     LocalData.Log("پایش ظرفیت", $"پیام تکمیل ظرفیت تشخیص داده شد؛ بررسی {unavailableCheckCount}/{RefreshAfterAvailabilityChecks}. پرونده {next.Get("name")} حفظ شد.");
                 }
                 else
                 {
-                    queueRuntimeLabel.Text = $"● فرم هنوز آماده نیست؛ بررسی {unavailableCheckCount} از {RefreshAfterAvailabilityChecks}";
+                    queueRuntimeLabel.Text = $"● فرم هنوز آماده نیست؛ بررسی هر ۲ ثانیه ({unavailableCheckCount}/{RefreshAfterAvailabilityChecks})";
                     LocalData.Log("پایش سامانه", $"فرم رسمی هنوز آماده نیست؛ بررسی {unavailableCheckCount}/{RefreshAfterAvailabilityChecks}.");
                 }
 
                 if (unavailableCheckCount >= RefreshAfterAvailabilityChecks)
                 {
                     unavailableCheckCount = 0;
-                    browserStatus.Text = "پس از چهار بررسی، صفحه رسمی تازه‌سازی می‌شود.";
-                    LocalData.Log("پایش سامانه", "چهار بررسی انجام شد؛ یک‌بار صفحه رسمی تازه‌سازی شد.");
+                    browserStatus.Text = "پس از حدود ۳۰ ثانیه نبود فرم آماده، صفحه رسمی تازه‌سازی می‌شود.";
+                    LocalData.Log("پایش سامانه", "حدود ۳۰ ثانیه فرم آماده نبود؛ صفحه رسمی یک‌بار تازه‌سازی شد.");
                     browser.CoreWebView2.Reload();
                     lastAvailabilityProbeUtc = DateTime.UtcNow;
                 }
