@@ -4481,6 +4481,15 @@ internal sealed class MainForm : Form
 
     private void OnAdditionalSlotNavigationStarting(int slotIndex, CoreWebView2NavigationStartingEventArgs e)
     {
+        if (slotIndex < 0 || slotIndex >= browserSlots.Length ||
+            slotIndex >= browserSlotStatuses.Length ||
+            slotIndex >= browserSlotReceiptSaved.Length ||
+            slotIndex >= browserSlotLastSavedUrl.Length ||
+            slotIndex >= browserSlotReceiptRetryAfter.Length)
+        {
+            LocalData.Log("خطای مرورگر", $"رویداد شروع پیمایش با شماره نشست نامعتبر دریافت شد: {slotIndex}");
+            return;
+        }
         browserSlotReceiptSaved[slotIndex] = false;
         browserSlotLastSavedUrl[slotIndex] = null;
         browserSlotReceiptRetryAfter[slotIndex] = DateTime.MinValue;
@@ -4490,6 +4499,14 @@ internal sealed class MainForm : Form
 
     private async Task OnAdditionalSlotNavigationCompleted(int slotIndex, CoreWebView2NavigationCompletedEventArgs e)
     {
+        if (slotIndex < 0 || slotIndex >= browserSlots.Length ||
+            slotIndex >= browserSlotStatuses.Length ||
+            slotIndex >= browserSlotApplicantIds.Length ||
+            slotIndex >= browserSlotReceiptSaved.Length)
+        {
+            LocalData.Log("خطای مرورگر", $"رویداد پایان پیمایش با شماره نشست نامعتبر دریافت شد: {slotIndex}");
+            return;
+        }
         if (availabilityMonitorSlotIndex == slotIndex) availabilityNavigationPending = false;
         if (browserSlotStatuses[slotIndex].IsDisposed) return;
         if (!e.IsSuccess)
@@ -4540,8 +4557,9 @@ internal sealed class MainForm : Form
     {
         for (int index = 1; index < browserSlots.Length; index++)
         {
-            WebView2 slot = browserSlots[index];
-            Label status = browserSlotStatuses[index];
+            int slotIndex = index; // Capture a stable slot index for asynchronous WebView2 events.
+            WebView2 slot = browserSlots[slotIndex];
+            Label status = browserSlotStatuses[slotIndex];
             try
             {
                 string userDataFolder = Path.Combine(LocalData.RootFolder, "BrowserProfiles", $"Browser{index + 1}");
@@ -4549,8 +4567,21 @@ internal sealed class MainForm : Form
                 CoreWebView2Environment environment = await CoreWebView2Environment.CreateAsync(null, userDataFolder, null);
                 await slot.EnsureCoreWebView2Async(environment);
                 slot.CoreWebView2.Settings.AreDevToolsEnabled = false;
-                slot.CoreWebView2.NavigationStarting += (_, args) => OnAdditionalSlotNavigationStarting(index, args);
-                slot.CoreWebView2.NavigationCompleted += async (_, args) => await OnAdditionalSlotNavigationCompleted(index, args);
+                slot.CoreWebView2.NavigationStarting += (_, args) => OnAdditionalSlotNavigationStarting(slotIndex, args);
+                slot.CoreWebView2.NavigationCompleted += async (_, args) =>
+                {
+                    try
+                    {
+                        await OnAdditionalSlotNavigationCompleted(slotIndex, args);
+                    }
+                    catch (Exception ex)
+                    {
+                        LocalData.Log("خطای مرورگر", $"خطای مدیریت رویداد مرورگر {slotIndex + 1}: {ex}");
+                        if (slotIndex >= 0 && slotIndex < browserSlotStatuses.Length &&
+                            browserSlotStatuses[slotIndex] != null && !browserSlotStatuses[slotIndex].IsDisposed)
+                            browserSlotStatuses[slotIndex].Text = $"مرورگر {slotIndex + 1} | خطای داخلی رویداد";
+                    }
+                };
 
                 int slotNumber = index + 1;
                 slot.CoreWebView2.NavigationStarting += (_, _) =>
