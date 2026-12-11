@@ -3775,6 +3775,12 @@ internal sealed class MainForm : Form
         availabilityLastLogUtc = DateTime.MinValue;
         availabilityLastState = "";
         browserSlotStatuses[slotIndex].Text = $"مرورگر {slotIndex + 1} | دیده‌بان ظرفیت";
+        WebView2 watcher = browserSlots[slotIndex];
+        if (watcher?.CoreWebView2 != null && !IsAppointmentFormUrl(watcher.Source?.ToString()) && !availabilityNavigationPending)
+        {
+            availabilityNavigationPending = true;
+            watcher.CoreWebView2.Navigate(OfficialUrl);
+        }
         UpdateAvailabilityMonitorButton();
     }
 
@@ -4273,6 +4279,51 @@ internal sealed class MainForm : Form
             throw new InvalidOperationException("سامانه فایل تذکره را در ورودی فرم تأیید نکرد.");
     }
 
+    private async Task HandleUnexpectedSlotPageAsync(int slotIndex, string url, CoreWebView2WebErrorStatus? webError)
+    {
+        if (slotIndex < 0 || slotIndex >= browserSlots.Length || !browserSlotApplicantIds[slotIndex].HasValue)
+            return;
+        Guid id = browserSlotApplicantIds[slotIndex]!.Value;
+        ApplicantProfile? profile = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == id);
+        if (profile == null) { browserSlotApplicantIds[slotIndex] = null; return; }
+        string pageText = "";
+        try
+        {
+            if (browserSlots[slotIndex].CoreWebView2 != null)
+            {
+                string raw = await browserSlots[slotIndex].CoreWebView2.ExecuteScriptAsync("document.body ? document.body.innerText : ''");
+                pageText = JsonSerializer.Deserialize<string>(raw) ?? "";
+            }
+        }
+        catch (Exception ex) { pageText = "خواندن متن صفحه ناموفق بود: " + ex.Message; }
+
+        if (IsCapacityFullText(pageText))
+        {
+            profile.Status = "در انتظار ظرفیت";
+            profile.LastError = ShortError($"ظرفیت تکمیل است | آدرس: {url} | {pageText}");
+            profile.LastResult = "سامانه ظرفیت را بست؛ همین پرونده در همان مرورگر برای بازشدن مجدد ظرفیت حفظ شد.";
+            SaveProfileObject(profile);
+            availabilityMonitorSlotIndex = slotIndex;
+            availabilityMonitorChecks = 0;
+            availabilityLastRefreshUtc = DateTime.UtcNow;
+            LocalData.Log("پایش ظرفیت", $"مرورگر {slotIndex + 1}: ظرفیت بسته شد؛ پرونده {profile.Get("name")} برای تلاش بعدی نگهداری شد.");
+            ReloadProfiles(); ReloadQueue();
+            return;
+        }
+
+        profile.Status = "نیازمند بررسی";
+        profile.AssignedBrowserSlot = -1;
+        string error = webError.HasValue ? $"خطای بارگذاری: {webError.Value}" : ShortError(pageText);
+        profile.LastError = ShortError($"آدرس غیرمنتظره: {url} | {error}");
+        profile.LastResult = "سامانه به صفحه‌ای غیر از فرم ثبت‌نام یا رسید موفق رفت؛ نتیجه نامشخص است و برای جلوگیری از ارسال تکراری به بررسی منتقل شد.";
+        SaveProfileObject(profile);
+        browserSlotApplicantIds[slotIndex] = null;
+        browserSlotStatuses[slotIndex].Text = $"مرورگر {slotIndex + 1} | صفحه/خطای غیرمنتظره؛ پرونده نیازمند بررسی";
+        LocalData.Log("خطای ثبت", $"مرورگر {slotIndex + 1}: پرونده {profile.Get("name")} به صفحه غیرمنتظره رفت؛ {url}؛ {error}");
+        ReloadProfiles(); ReloadQueue();
+        if (availabilityMonitorEnabled) PrepareAvailabilityMonitorSlot(slotIndex);
+    }
+
     private async Task CheckAdditionalSlotReceiptAsync(int slotIndex)
     {
         if (slotIndex <= 0 || slotIndex >= browserSlots.Length) return;
@@ -4360,6 +4411,7 @@ internal sealed class MainForm : Form
         {
             browserSlotStatuses[slotIndex].Text = $"مرورگر {slotIndex + 1} | خطای بارگذاری: {e.WebErrorStatus}";
             LocalData.Log("خطای مرورگر", $"مرورگر {slotIndex + 1}: {e.WebErrorStatus}");
+            await HandleUnexpectedSlotPageAsync(slotIndex, browserSlots[slotIndex].Source?.ToString() ?? "", e.WebErrorStatus);
             return;
         }
         string url = browserSlots[slotIndex].Source?.ToString() ?? "";
@@ -4367,6 +4419,9 @@ internal sealed class MainForm : Form
             ? $"مرورگر {slotIndex + 1} | رسید شناسایی شد"
             : $"مرورگر {slotIndex + 1} | آماده";
         await CheckAdditionalSlotReceiptAsync(slotIndex);
+        string currentUrl = browserSlots[slotIndex].Source?.ToString() ?? "";
+        if (!IsReceiptUrl(currentUrl) && !IsAppointmentFormUrl(currentUrl))
+            await HandleUnexpectedSlotPageAsync(slotIndex, currentUrl, null);
     }
 
     private async Task InitializeBrowserAsync()
@@ -4508,6 +4563,8 @@ internal sealed class MainForm : Form
         string currentUrl = browser.Source?.ToString() ?? string.Empty;
         if (!IsReceiptUrl(currentUrl) && submissionFlowOpenedUtc != DateTime.MinValue)
             await HandleUnexpectedSubmissionNavigationAsync(currentUrl);
+        else if (!IsReceiptUrl(currentUrl) && !IsAppointmentFormUrl(currentUrl))
+            await HandleUnexpectedSlotPageAsync(0, currentUrl, null);
     }
 
     private void UpdateBrowserAddress()
