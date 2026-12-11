@@ -4052,6 +4052,8 @@ internal sealed class MainForm : Form
                         {
                             browserSlotStatuses[slotIndex].Text = $"مرورگر {slotIndex + 1} | ظرفیت بسته؛ پرونده تخصیص نیافت";
                             LocalData.Log("پایش ظرفیت", $"مرورگر {slotIndex + 1}: پس از تازه‌سازی، پیام ظرفیت تکمیل دیده شد؛ پرونده در صف باقی ماند.");
+                            if (availabilityMonitorEnabled && availabilityMonitorSlotIndex < 0)
+                                PrepareAvailabilityMonitorSlot(slotIndex);
                             return false;
                         }
                         return true;
@@ -4079,7 +4081,11 @@ internal sealed class MainForm : Form
         {
             if (!availabilityMonitorEnabled) break;
             if (browserSlotApplicantIds[slotIndex].HasValue) continue;
-            if (!await EnsureBrowserSlotFormReadyAsync(slotIndex)) continue;
+            if (!await EnsureBrowserSlotFormReadyAsync(slotIndex))
+            {
+                if (availabilityMonitorSlotIndex >= 0 && availabilityMonitorSlotIndex != watcherSlot) break;
+                continue;
+            }
             if (!availabilityMonitorEnabled) break;
             if (slotIndex == watcherSlot && sentinel != null)
             {
@@ -4118,7 +4124,6 @@ internal sealed class MainForm : Form
         {
             // The watcher record is now an ordinary prepared applicant and remains part of this ten-person batch.
         }
-        availabilityMonitorSlotIndex = -1;
         browserStatus.Text = $"ظرفیت باز شد | {prepared} پرونده آماده CAPTCHA دستی؛ {reviewed} پرونده نیازمند بررسی";
         LocalData.Log("پایش ظرفیت", $"ظرفیت باز شد؛ {prepared} پرونده در مرورگرهای آزاد آماده شدند و {reviewed} پرونده به علت خطای شخصی از گروه عبور کردند. ارسال و CAPTCHA دستی است.");
         ReloadProfiles(); ReloadQueue(); ReloadBrowserSlotApplicantChoices();
