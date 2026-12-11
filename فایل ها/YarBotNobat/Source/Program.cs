@@ -1013,6 +1013,8 @@ internal sealed class YarBotAppSettings
     public bool ScreenshotVbsDefaultPathMigrated { get; set; }
     // Queue preparation is enabled by default; it only prefills one profile at a time.
     public bool AutoQueueEnabled { get; set; } = true;
+    // Resume the explicit 24-hour capacity monitor after a Windows/app restart.
+    public bool CapacityMonitorEnabled { get; set; }
     // Start the app in the notification area after the current Windows user signs in.
     public bool StartWithWindows { get; set; } = true;
     // Persisted so a restart never silently starts a second applicant while one is awaiting review.
@@ -1603,7 +1605,9 @@ internal sealed class MainForm : Form
         Shown += async (_, _) =>
         {
             KeepWindowsAwake();
-            ShowPage("browser");            await InitializeBrowserAsync();
+            ShowPage("browser");
+            await InitializeBrowserAsync();
+            if (appSettings.CapacityMonitorEnabled) await ToggleAvailabilityMonitorAsync(quiet: true);
             if (startHidden) Hide();
         };
         FormClosing += OnFormClosing;
@@ -3641,7 +3645,7 @@ internal sealed class MainForm : Form
 
 
 
-    private async Task ToggleAvailabilityMonitorAsync()
+    private async Task ToggleAvailabilityMonitorAsync(bool quiet = false)
     {
         if (availabilityMonitorEnabled)
         {
@@ -3661,6 +3665,9 @@ internal sealed class MainForm : Form
                 }
             }
             availabilityMonitorEnabled = false;
+            appSettings.CapacityMonitorEnabled = false;
+            try { AppSettingsStore.Save(appSettings); }
+            catch (Exception ex) { LocalData.Log("خطا", "ذخیره توقف پایش ۲۴ ساعته ناموفق بود: " + ex.Message); }
             availabilityMonitorSlotIndex = -1;
             availabilityMonitorBusy = false;
             availabilityNavigationPending = false;
@@ -3672,6 +3679,7 @@ internal sealed class MainForm : Form
 
         if (!webReady || browserSlots.Any(x => x?.CoreWebView2 == null))
         {
+            if (quiet) { appSettings.CapacityMonitorEnabled = false; AppSettingsStore.Save(appSettings); return; }
             MessageBox.Show("هر ۱۰ مرورگر هنوز آماده نیستند. پس از راه‌اندازی کامل مرورگرها دوباره تلاش کنید.");
             return;
         }
@@ -3681,6 +3689,13 @@ internal sealed class MainForm : Form
             .OrderBy(p => p.CreatedAt).ToList();
         if (queued.Count == 0)
         {
+            if (quiet)
+            {
+                appSettings.CapacityMonitorEnabled = false;
+                AppSettingsStore.Save(appSettings);
+                LocalData.Log("پایش ظرفیت", "پایش پس از راه‌اندازی مجدد از سر گرفته نشد؛ پرونده قابل‌استفاده‌ای در صف وجود نداشت.");
+                return;
+            }
             MessageBox.Show("در صف، پرونده‌ای با وضعیت «در صف» یا «در انتظار» وجود ندارد.");
             return;
         }
@@ -3715,6 +3730,17 @@ internal sealed class MainForm : Form
         }
 
         availabilityMonitorEnabled = true;
+        appSettings.CapacityMonitorEnabled = true;
+        try { AppSettingsStore.Save(appSettings); }
+        catch (Exception ex)
+        {
+            availabilityMonitorEnabled = false;
+            appSettings.CapacityMonitorEnabled = false;
+            LocalData.Log("خطا", "ذخیره وضعیت پایش ۲۴ ساعته ناموفق بود: " + ex.Message);
+            if (!quiet) MessageBox.Show("ذخیره وضعیت پایش ناموفق بود؛ پایش شروع نشد.\n" + ex.Message);
+            UpdateAvailabilityMonitorButton();
+            return;
+        }
         availabilityMonitorChecks = 0;
         availabilityLastRefreshUtc = DateTime.UtcNow;
         availabilityLastLogUtc = DateTime.MinValue;
