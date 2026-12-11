@@ -3676,7 +3676,6 @@ internal sealed class MainForm : Form
             try { AppSettingsStore.Save(appSettings); }
             catch (Exception ex) { LocalData.Log("خطا", "ذخیره توقف پایش ۲۴ ساعته ناموفق بود: " + ex.Message); }
             availabilityMonitorSlotIndex = -1;
-            availabilityMonitorBusy = false;
             availabilityNavigationPending = false;
             LocalData.Log("پایش ظرفیت", "پایش ۲۴ ساعته با درخواست کاربر متوقف شد؛ پرونده‌های آماده و تخصیص‌یافته حفظ شدند.");
             browserStatus.Text = "پایش ظرفیت متوقف شد؛ پرونده‌های موجود دست‌نخورده باقی ماندند.";
@@ -3905,6 +3904,7 @@ internal sealed class MainForm : Form
             bool full = root.TryGetProperty("full", out JsonElement f) && f.GetBoolean();
             bool ready = root.TryGetProperty("ready", out JsonElement r) && r.GetBoolean();
             bool captchaVisible = root.TryGetProperty("captchaVisible", out JsonElement captcha) && captcha.GetBoolean();
+            if (!availabilityMonitorEnabled) return;
             ApplicantProfile? currentSentinel = browserSlotApplicantIds[slotIndex].HasValue
                 ? LocalData.LoadProfiles().FirstOrDefault(p => p.Id == browserSlotApplicantIds[slotIndex])
                 : null;
@@ -4051,6 +4051,7 @@ internal sealed class MainForm : Form
 
     private async Task PrepareAvailableBrowserBatchAsync(int watcherSlot, ApplicantProfile? sentinel)
     {
+        if (!availabilityMonitorEnabled) return;
         List<ApplicantProfile> candidates = LocalData.LoadProfiles()
             .Where(p => (p.Status is "در صف" or "در انتظار") && p.AssignedBrowserSlot < 0)
             .OrderBy(p => p.CreatedAt).ToList();
@@ -4059,8 +4060,10 @@ internal sealed class MainForm : Form
         int prepared = 0, reviewed = 0;
         for (int slotIndex = 0; slotIndex < browserSlots.Length; slotIndex++)
         {
+            if (!availabilityMonitorEnabled) break;
             if (browserSlotApplicantIds[slotIndex].HasValue) continue;
             if (!await EnsureBrowserSlotFormReadyAsync(slotIndex)) continue;
+            if (!availabilityMonitorEnabled) break;
             if (slotIndex == watcherSlot && sentinel != null)
             {
                 bool ok = await TransferProfileToBrowserSlotAsync(sentinel, browserSlots[slotIndex], slotIndex, false);
