@@ -3216,44 +3216,107 @@ internal sealed class MainForm : Form
             values["last_return_date_to_afghanistan"] = returnDate;
 
         string json = JsonSerializer.Serialize(values);
+        string fieldNamesJson = JsonSerializer.Serialize(FormSchema.Fields.Select(x => x.Name).ToArray());
         string script = """
-            (function(values) {
+            (function(values, fieldNames) {
               const form = document.querySelector('form.appointment-form');
               if (!form) return 'FORM_NOT_FOUND';
               let count = 0;
-              const missing = [];
+              const invalid = [];
+              const dispatch = el => {
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+              };
+
+              // Clear all fields owned by the applicant profile so data from the
+              // previous applicant cannot leak into this applicant's form.
+              for (const name of fieldNames) {
+                const elements = form.querySelectorAll('[name="' + CSS.escape(name) + '"]');
+                for (const el of elements) {
+                  if (el.type === 'hidden' || el.type === 'file') continue;
+                  if (el.tagName === 'SELECT') {
+                    const emptyIndex = Array.from(el.options).findIndex(option => option.value === '');
+                    el.selectedIndex = emptyIndex;
+                  } else if (el.type === 'checkbox' || el.type === 'radio') {
+                    el.checked = false;
+                  } else if ('value' in el) {
+                    el.value = '';
+                  }
+                  dispatch(el);
+                }
+              }
+
+              // Clear the previous applicant's document before attempting this upload.
+              const fileInput = form.querySelector('[name="document_tazkira"]');
+              if (fileInput && fileInput.type === 'file') {
+                fileInput.value = '';
+                dispatch(fileInput);
+              }
+
+              // Activate the correct conditional document selector before filling it.
+              const teamInput = form.querySelector('[name="team"]');
+              if (teamInput && values.team) {
+                teamInput.value = String(values.team);
+                dispatch(teamInput);
+                if (typeof window.showSubOptions === 'function') window.showSubOptions();
+              }
+
               for (const [name, value] of Object.entries(values)) {
                 if (name.startsWith('__label:')) {
                   const fieldName = name.substring(8);
                   const select = form.elements.namedItem(fieldName);
-                  if (select && select.options) {
-                    const wanted = String(value).replace(/\s+/g, ' ').trim();
-                    const option = Array.from(select.options).find(o => o.textContent.replace(/\s+/g, ' ').trim() === wanted);
-                    if (option) {
-                      select.selectedIndex = option.index;
-                      select.dispatchEvent(new Event('input', {bubbles:true}));
-                      select.dispatchEvent(new Event('change', {bubbles:true}));
-                    }
+                  if (!select || !select.options) {
+                    invalid.push(fieldName + ':SELECT_NOT_FOUND');
+                    continue;
+                  }
+                  const wanted = String(value).replace(/\\s+/g, ' ').trim();
+                  const option = Array.from(select.options).find(o => o.textContent.replace(/\\s+/g, ' ').trim() === wanted);
+                  if (option) {
+                    select.selectedIndex = option.index;
+                    dispatch(select);
+                  } else {
+                    invalid.push(fieldName + ':LABEL_OPTION_NOT_FOUND');
                   }
                   continue;
                 }
+
                 const el = form.querySelector('[name="' + CSS.escape(name) + '"]');
-                if (!el || el.type === 'file' || el.type === 'hidden' || el.disabled) continue;
-                if (el.type === 'date' && value && !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-                  missing.push(name + ':DATE_FORMAT');
+                if (!el) {
+                  if (String(value).trim()) invalid.push(name + ':FIELD_NOT_FOUND');
                   continue;
                 }
-                el.value = value;
-                el.dispatchEvent(new Event('input', { bubbles: true }));
-                el.dispatchEvent(new Event('change', { bubbles: true }));
+                if (el.type === 'file' || el.type === 'hidden') continue;
+                if (el.disabled) {
+                  if (String(value).trim()) invalid.push(name + ':FIELD_DISABLED');
+                  continue;
+                }
+                if (el.type === 'date' && value && !/^\\d{4}-\\d{2}-\\d{2}$/.test(value)) {
+                  invalid.push(name + ':DATE_FORMAT');
+                  continue;
+                }
+                el.value = String(value);
+                if (el.tagName === 'SELECT' && el.value !== String(value)) {
+                  invalid.push(name + ':OPTION_VALUE_NOT_FOUND');
+                  continue;
+                }
+                dispatch(el);
+                if (name === 'team' && typeof window.showSubOptions === 'function')
+                  window.showSubOptions();
                 count++;
               }
+
               if (typeof window.showSubOptions === 'function') window.showSubOptions();
               const dateInput = form.querySelector('[name="last_return_date_to_afghanistan"]');
               const birthInput = form.querySelector('[name="date_of_birth"]');
-              return JSON.stringify({status:'OK', count, dateValue:dateInput?.value || '', birthValue:birthInput?.value || '', invalid:missing});
-            })(__DATA__);
-            """.Replace("__DATA__", json);
+              return JSON.stringify({
+                status: 'OK',
+                count,
+                dateValue: dateInput?.value || '',
+                birthValue: birthInput?.value || '',
+                invalid
+              });
+            })(__DATA__, __FIELDS__);
+            """.Replace("__DATA__", json).Replace("__FIELDS__", fieldNamesJson);
 
         try
         {
