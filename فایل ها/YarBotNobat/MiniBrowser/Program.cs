@@ -8,11 +8,28 @@ namespace NobatMiniBrowser;
 internal static class Program
 {
     [STAThread]
-    private static void Main()
+    private static int Main(string[] args)
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+
+        if (args.Contains("--self-test", StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                MiniBrowserSelfTests.Run();
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                string logPath = Path.Combine(Path.GetTempPath(), "NobatMiniBrowser-self-test.log");
+                File.WriteAllText(logPath, ex.ToString(), Encoding.UTF8);
+                return 1;
+            }
+        }
+
         ApplicationConfiguration.Initialize();
         Application.Run(new BrowserForm());
+        return 0;
     }
 }
 
@@ -431,6 +448,52 @@ internal sealed class BrowserForm : Form
     }
 
     private void SetStatus(string message) => statusLabel.Text = message;
+}
+
+
+internal static class MiniBrowserSelfTests
+{
+    public static void Run()
+    {
+        const string html = """
+            <!doctype html>
+            <html>
+              <head>
+                <meta charset="windows-1256">
+                <title>آزمایش مرورگر</title>
+                <script>window.__activeScriptSentinel = 'MUST_NOT_RENDER';</script>
+                <style>.secret { display:none }</style>
+              </head>
+              <body>
+                <h1>سلام، مرورگر سبک</h1>
+                <p>متن فارسی با نویسهٔ &amp; و پیوند
+                  <a href="/appointment">فرم نوبت</a>
+                </p>
+              </body>
+            </html>
+            """;
+
+        string title = MiniHtmlParser.ReadTitle(html);
+        if (!string.Equals(title, "آزمایش مرورگر", StringComparison.Ordinal))
+            throw new InvalidOperationException("Self-test failed: Persian title parsing.");
+
+        IReadOnlyList<HtmlBlock> blocks = MiniHtmlParser.Parse(html);
+        if (!blocks.Any(x => x.Kind == "h1" && x.Text.Contains("سلام", StringComparison.Ordinal)))
+            throw new InvalidOperationException("Self-test failed: heading rendering.");
+
+        if (!blocks.Any(x => x.Kind == "a" &&
+                             x.Text == "فرم نوبت" &&
+                             x.Href == "/appointment"))
+            throw new InvalidOperationException("Self-test failed: relative link parsing.");
+
+        if (blocks.Any(x => x.Text.Contains("MUST_NOT_RENDER", StringComparison.Ordinal) ||
+                            x.Text.Contains(".secret", StringComparison.Ordinal)))
+            throw new InvalidOperationException("Self-test failed: active or style content was exposed.");
+
+        string? charset = MiniHtmlParser.ReadCharset(Encoding.ASCII.GetBytes(html));
+        if (!string.Equals(charset, "windows-1256", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Self-test failed: meta charset detection.");
+    }
 }
 
 internal sealed record HtmlBlock(string Text, string Kind, string? Href = null);
