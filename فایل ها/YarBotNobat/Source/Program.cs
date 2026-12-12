@@ -3438,16 +3438,38 @@ internal sealed class MainForm : Form
                     lastSubmitNeedsCaptcha = false;
                     screenshotHelperLaunchedForCurrentCaptcha = false;
                     submissionFlowOpenedUtc = DateTime.UtcNow;
-                    browserStatus.Text = "پس از کلیک رسمی، پنجره CAPTCHA شناسایی نشد؛ نتیجه سامانه پایش می‌شود.";
-                    LocalData.Log("ارسال رسمی", "پس از کلیک رسمی، CAPTCHA طی ۹ ثانیه ظاهر نشد؛ نتیجه سامانه پایش می‌شود.");
+                    if (activeApplicantId.HasValue)
+                    {
+                        ApplicantProfile? active = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == activeApplicantId.Value);
+                        if (active != null)
+                        {
+                            active.Status = "در حال تکمیل";
+                            active.LastResult = "اقدام نهایی با تأیید کاربر آغاز شد؛ منتظر پاسخ سامانه هستیم.";
+                            SaveProfileObject(active);
+                            ReloadQueue(); ReloadProfiles();
+                        }
+                    }
+                    browserStatus.Text = "پس از اقدام کاربر، پنجره CAPTCHA شناسایی نشد؛ نتیجه سامانه پایش می‌شود.";
+                    LocalData.Log("ارسال رسمی", "کاربر دکمه رسمی را تأیید و فعال کرد؛ CAPTCHA طی ۹ ثانیه ظاهر نشد و نتیجه سامانه پایش می‌شود.");
                     return true;
                 }
                 case "SUBMIT_CLICKED_NO_CAPTCHA":
                     lastSubmitNeedsCaptcha = false;
                     screenshotHelperLaunchedForCurrentCaptcha = false;
                     submissionFlowOpenedUtc = DateTime.UtcNow;
-                    browserStatus.Text = "CAPTCHA در صفحه جاری شناسایی نشد؛ دکمه رسمی سامانه اجرا شد و نتیجه پایش می‌شود.";
-                    LocalData.Log("ارسال رسمی", "در صفحه جاری نشانه CAPTCHA وجود نداشت؛ دکمه رسمی Submit اجرا شد و نتیجه سامانه پایش می‌شود.");
+                    if (activeApplicantId.HasValue)
+                    {
+                        ApplicantProfile? active = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == activeApplicantId.Value);
+                        if (active != null)
+                        {
+                            active.Status = "در حال تکمیل";
+                            active.LastResult = "اقدام نهایی با تأیید کاربر آغاز شد؛ منتظر پاسخ سامانه هستیم.";
+                            SaveProfileObject(active);
+                            ReloadQueue(); ReloadProfiles();
+                        }
+                    }
+                    browserStatus.Text = "CAPTCHA شناسایی نشد؛ نتیجه اقدام تأییدشده کاربر پایش می‌شود.";
+                    LocalData.Log("ارسال رسمی", "اقدام رسمی با تأیید کاربر انجام شد؛ CAPTCHA شناسایی نشد و نتیجه سامانه پایش می‌شود.");
                     return true;
                 case "CAPTCHA_PRESENT_PAUSE":
                     lastSubmitNeedsCaptcha = true;
