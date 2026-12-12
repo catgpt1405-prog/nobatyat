@@ -1430,8 +1430,8 @@ internal sealed class MainForm : Form
     private const string ReceiptPath = "/appointmetn_teckit";
     private const uint EsContinuous = 0x80000000;
     private const uint EsSystemRequired = 0x00000001;
-    private const int AvailabilityProbeIntervalSeconds = 2;
-    private const int RefreshAfterAvailabilityChecks = 15;
+    private const int AvailabilityProbeIntervalSeconds = 30;
+    private const int RefreshAfterAvailabilityChecks = 10;
     private const byte VkLWin = 0x5B;
     private const byte VkR = 0x52;
     private const byte VkControl = 0x11;
@@ -1517,7 +1517,7 @@ internal sealed class MainForm : Form
     private readonly NotifyIcon tray = new() { Icon = SystemIcons.Application, Text = "یار بات نوبت", Visible = true };
     private readonly System.Windows.Forms.Timer routeTimer = new() { Interval = 5000 };
     private readonly System.Windows.Forms.Timer clockTimer = new() { Interval = 1000 };
-    private readonly System.Windows.Forms.Timer queueTimer = new() { Interval = 2000 };
+    private readonly System.Windows.Forms.Timer queueTimer = new() { Interval = 5000 };
     private bool webReady;
     private bool isSavingReceipt;
     private bool receiptSavedForCurrentPage;
@@ -1530,7 +1530,7 @@ internal sealed class MainForm : Form
     public MainForm(bool hidden)
     {
         startHidden = hidden;
-        Text = "یار بات نوبت | مدیریت هوشمند پرونده‌ها | نسخه ۲.۳.۵";
+        Text = "یار بات نوبت | مدیریت هوشمند پرونده‌ها | نسخه ۲.۳.۶";
         Width = 1400; Height = 900; MinimumSize = new Size(1040, 690);
         StartPosition = FormStartPosition.CenterScreen;
         RightToLeft = RightToLeft.Yes; RightToLeftLayout = true;
@@ -1937,10 +1937,7 @@ internal sealed class MainForm : Form
         info.Paint += (_, e) => DrawCardBorder(info, e.Graphics);
         info.Controls.Add(new Label { Text = "صف متقاضیان", Font = new Font("Segoe UI", 11, FontStyle.Bold), ForeColor = AppTheme.Text, AutoSize = true, Location = new Point(14, 8) });
         info.Controls.Add(new Label { Text = "پرونده‌ها را از فهرست به صف اضافه کنید؛ شروع و توقف صف، اطلاعات ذخیره‌شده را تغییر نمی‌دهد.", Font = AppTheme.Small, ForeColor = AppTheme.Muted, AutoSize = true, Location = new Point(15, 35) });
-        autoQueueToggleButton.Location = new Point(14, 76);
-        info.Controls.Add(autoQueueToggleButton);
-        queueRuntimeLabel.Location = new Point(184, 86);
-        info.Controls.Add(queueRuntimeLabel);
+        info.Controls.Add(new Label { Text = "شروع و توقف پایش از بخش «مرورگر داخلی» انجام می‌شود.", Font = AppTheme.Small, ForeColor = AppTheme.Muted, AutoSize = true, Location = new Point(14, 72) });
         UpdateAutoQueueToggleButton();
         var actions = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = false, AutoSize = true, Anchor = AnchorStyles.Top | AnchorStyles.Right };
         actions.Controls.Add(MakeButton("انتخاب از فهرست پرونده‌ها", false, 185, (_, _) => ShowPage("applicants")));
@@ -1963,7 +1960,7 @@ internal sealed class MainForm : Form
         AddGridColumn(queueGrid, "Note", "یادداشت", 18);
         AddGridColumn(queueGrid, "Error", "آخرین خطا / نتیجه", 24);
         page.Controls.Add(queueGrid, 0, 1);
-        page.Controls.Add(new Label { Text = "هر بار فقط یک پرونده در یک نشست مرورگر پردازش می‌شود. پس از خطای پرونده، علت در پرونده ثبت و مورد بعدی آماده می‌شود. در صورت پیام تکمیل ظرفیت، همان پرونده در انتظار ظرفیت می‌ماند و هر چهار بررسی یک‌بار صفحه تازه‌سازی می‌شود. CAPTCHA طبق کنترل رسمی سامانه نیازمند تأیید معتبر است.", Dock = DockStyle.Fill, ForeColor = AppTheme.Muted, Font = AppTheme.Small, TextAlign = ContentAlignment.MiddleRight }, 0, 2);
+        page.Controls.Add(new Label { Text = "هر بار فقط یک پرونده در همان نشست مرورگر آماده می‌شود. خطای شخصی پرونده ثبت و آن پرونده برای بررسی جدا می‌شود؛ خطای سراسری سامانه با آدرس ثبت و همان پرونده در انتظار می‌ماند. پایش کم‌فشار هر ۳۰ ثانیه و تازه‌سازی حدود هر ۵ دقیقه انجام می‌شود. CAPTCHA و مرحله نهایی فقط با تأیید انسانی ادامه می‌یابد.", Dock = DockStyle.Fill, ForeColor = AppTheme.Muted, Font = AppTheme.Small, TextAlign = ContentAlignment.MiddleRight }, 0, 2);
         ReloadQueue();
         return page;
     }
@@ -1971,7 +1968,7 @@ internal sealed class MainForm : Form
     private Control BuildBrowserPage()
     {
         var page = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = new Padding(0, 6, 4, 8), BackColor = AppTheme.Background };
-        page.RowStyles.Add(new RowStyle(SizeType.Absolute, 88));
+        page.RowStyles.Add(new RowStyle(SizeType.Absolute, 120));
         page.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         var toolbar = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = true, BackColor = AppTheme.Background, AutoScroll = true };
         toolbar.Controls.Add(MakeButton("بازکردن فرم رسمی", true, 150, async (_, _) => await NavigateOfficialAsync()));
@@ -1979,7 +1976,11 @@ internal sealed class MainForm : Form
         toolbar.Controls.Add(MakeButton("بازکردن تأیید امنیتی", true, 170, async (_, _) => await OpenCaptchaForCurrentFormAsync()));
         toolbar.Controls.Add(MakeButton("ذخیره دستی رسید", false, 140, async (_, _) => await SaveCurrentPageManuallyAsync()));
         toolbar.Controls.Add(MakeButton("راهنمای ارسال", false, 125, (_, _) => ShowSubmitGuidance()));
+        toolbar.Controls.Add(autoQueueToggleButton);
+        toolbar.Controls.Add(queueRuntimeLabel);
         toolbar.Controls.Add(browserStatus);
+        UpdateAutoQueueToggleButton();
+        UpdateQueueRuntimeStatus();
         page.Controls.Add(toolbar, 0, 0);
         browser.Margin = new Padding(0); page.Controls.Add(browser, 0, 1);
         return page;
@@ -2728,9 +2729,42 @@ internal sealed class MainForm : Form
             }
         }
         queueRuntimeLabel.Text = appSettings.AutoQueueEnabled
-            ? "● صف خودکار فعال | بررسی فرم هر ۲ ثانیه؛ تازه‌سازی پشتیبان حدود ۳۰ ثانیه"
-            : "● صف خودکار متوقف است";
+            ? "● پایش فعال | بررسی کم‌فشار هر ۳۰ ثانیه؛ تازه‌سازی حدود هر ۵ دقیقه"
+            : "● پایش متوقف است";
         queueRuntimeLabel.ForeColor = appSettings.AutoQueueEnabled ? AppTheme.Green : AppTheme.Muted;
+    }
+
+    private async Task RecordMonitoringPageIssueAsync(string address, ApplicantProfile profile)
+    {
+        if (browser.CoreWebView2 == null) return;
+
+        string pageText = "";
+        try
+        {
+            string bodyJson = await browser.CoreWebView2.ExecuteScriptAsync("document.body ? document.body.innerText : ''");
+            pageText = JsonSerializer.Deserialize<string>(bodyJson) ?? "";
+        }
+        catch (Exception ex)
+        {
+            pageText = "خواندن متن صفحه ناموفق بود: " + ex.Message;
+        }
+
+        string safeAddress = address;
+        if (Uri.TryCreate(address, UriKind.Absolute, out Uri? uri))
+            safeAddress = uri.GetLeftPart(UriPartial.Path);
+
+        string detail = string.IsNullOrWhiteSpace(pageText)
+            ? "صفحه مورد انتظار نمایش داده نشد."
+            : ShortError(pageText, 420);
+        string error = ShortError($"آدرس پاسخ: {safeAddress} | شرح: {detail}", 900);
+        if (string.Equals(profile.LastError, error, StringComparison.Ordinal)) return;
+
+        profile.LastError = error;
+        profile.LastResult = "خطای موقت یا صفحه غیرمنتظره سامانه هنگام پایش ثبت شد؛ پرونده حفظ و تلاش مجدد با فاصله کنترل‌شده انجام می‌شود.";
+        SaveProfileObject(profile);
+        LocalData.Log("خطای پایش", $"سامانه در پایش پرونده {profile.Get("name")} صفحه غیرمنتظره برگرداند؛ آدرس و شرح خطا در پرونده ذخیره شد.");
+        ReloadQueue();
+        ReloadProfiles();
     }
 
     private async Task AutoQueueTickAsync()
@@ -2797,14 +2831,21 @@ internal sealed class MainForm : Form
 
             if (!IsAppointmentFormUrl(currentUrl))
             {
-                browserStatus.Text = "صف خودکار: در حال بازکردن فرم رسمی...";
+                if (DateTime.UtcNow - lastAvailabilityProbeUtc < TimeSpan.FromSeconds(AvailabilityProbeIntervalSeconds))
+                    return;
+
+                if (Uri.TryCreate(currentUrl, UriKind.Absolute, out Uri? unexpectedUri) &&
+                    unexpectedUri.Host.Equals("ivsf.gsia.gov.af", StringComparison.OrdinalIgnoreCase))
+                    await RecordMonitoringPageIssueAsync(currentUrl, next);
+
+                browserStatus.Text = "پایش: صفحه مورد انتظار نیست؛ تلاش کنترل‌شده برای بازکردن فرم رسمی...";
                 browser.CoreWebView2.Navigate(OfficialUrl);
                 lastAvailabilityProbeUtc = DateTime.UtcNow;
                 return;
             }
 
-            // Probe the already-loaded DOM every two seconds. A slow fallback reload keeps
-            // server-rendered pages fresh without repeatedly interrupting the form.
+            // Probe the already-loaded DOM at a conservative 30-second interval. The
+            // fallback reload runs only after ten unsuccessful checks (about five minutes).
             if (DateTime.UtcNow - lastAvailabilityProbeUtc < TimeSpan.FromSeconds(AvailabilityProbeIntervalSeconds))
                 return;
             lastAvailabilityProbeUtc = DateTime.UtcNow;
@@ -2871,11 +2912,11 @@ internal sealed class MainForm : Form
                         SetActiveApplicant(next.Id);
                         activeWaitingCapacity = next;
                     }
-                    queueRuntimeLabel.Text = $"● ظرفیت تکمیل است؛ بررسی هر ۲ ثانیه ({unavailableCheckCount}/{RefreshAfterAvailabilityChecks})";
+                    queueRuntimeLabel.Text = $"● ظرفیت تکمیل است؛ بررسی هر ۳۰ ثانیه ({unavailableCheckCount}/{RefreshAfterAvailabilityChecks})";
                 }
                 else
                 {
-                    queueRuntimeLabel.Text = $"● فرم هنوز آماده نیست؛ بررسی هر ۲ ثانیه ({unavailableCheckCount}/{RefreshAfterAvailabilityChecks})";
+                    queueRuntimeLabel.Text = $"● فرم هنوز آماده نیست؛ بررسی هر ۳۰ ثانیه ({unavailableCheckCount}/{RefreshAfterAvailabilityChecks})";
                 }
 
                 if (availabilityStateChanged || summaryLogDue)
@@ -2891,8 +2932,8 @@ internal sealed class MainForm : Form
                 if (unavailableCheckCount >= RefreshAfterAvailabilityChecks)
                 {
                     unavailableCheckCount = 0;
-                    browserStatus.Text = "پس از حدود ۳۰ ثانیه نبود فرم آماده، صفحه رسمی تازه‌سازی می‌شود.";
-                    LocalData.Log("پایش سامانه", "حدود ۳۰ ثانیه فرم آماده نبود؛ صفحه رسمی یک‌بار تازه‌سازی شد.");
+                    browserStatus.Text = "پس از حدود ۵ دقیقه نبود فرم آماده، صفحه رسمی یک‌بار تازه‌سازی می‌شود.";
+                    LocalData.Log("پایش سامانه", "پس از ده بررسی کم‌فشار (حدود پنج دقیقه)، صفحه رسمی یک‌بار تازه‌سازی شد.");
                     browser.CoreWebView2.Reload();
                     lastAvailabilityProbeUtc = DateTime.UtcNow;
                 }
@@ -2929,6 +2970,12 @@ internal sealed class MainForm : Form
                     failed.Status = "نیازمند بررسی";
                     failed.LastError = ShortError(ex.Message);
                     failed.LastResult = "خطا در آماده‌سازی؛ برای جلوگیری از ارسال تکراری، پرونده به بررسی دستی منتقل شد.";
+                    SaveProfileObject(failed);
+                }
+                else if (failed != null && keepActiveForCapacityRetry)
+                {
+                    failed.LastError = ShortError(ex.Message);
+                    failed.LastResult = "خطای موقت در پایش سامانه ثبت شد؛ پرونده در انتظار ظرفیت حفظ شده است.";
                     SaveProfileObject(failed);
                 }
 
