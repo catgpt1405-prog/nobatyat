@@ -1014,7 +1014,7 @@ internal sealed class YarBotAppSettings
     public bool AutoRunScreenshotWhenCaptchaOpens { get; set; } = true;
     // One-time migration prevents overwriting a path the user later selects in Settings.
     public bool ScreenshotVbsDefaultPathMigrated { get; set; }
-    // Queue preparation is enabled by default; it only prefills one profile at a time.
+    // The background queue is opt-in for new installs and never activates the final Submit button.
     public bool AutoQueueEnabled { get; set; } = false;
     // Start the app in the notification area after the current Windows user signs in.
     public bool StartWithWindows { get; set; } = true;
