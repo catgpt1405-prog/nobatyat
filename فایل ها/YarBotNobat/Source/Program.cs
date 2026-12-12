@@ -1521,6 +1521,7 @@ internal sealed class MainForm : Form
     private bool webReady;
     private bool isSavingReceipt;
     private bool receiptSavedForCurrentPage;
+    private bool receiptReturnNavigationPending;
     private bool exitRequested;
     private string? lastSavedUrl;
     private DateTime receiptRetryAfter = DateTime.MinValue;
@@ -2818,7 +2819,20 @@ internal sealed class MainForm : Form
             {
                 if (receiptSavedForCurrentPage)
                 {
+                    if (receiptReturnNavigationPending)
+                    {
+                        queueRuntimeLabel.Text = "● بازگشت به فرم در حال انجام است...";
+                        return;
+                    }
+                    if (DateTime.UtcNow - lastAvailabilityProbeUtc < TimeSpan.FromSeconds(AvailabilityProbeIntervalSeconds))
+                    {
+                        queueRuntimeLabel.Text = "● بازگشت به فرم با فاصلهٔ کنترل‌شده دوباره امتحان می‌شود...";
+                        return;
+                    }
+
                     queueRuntimeLabel.Text = "● رسید بایگانی شد؛ بازگشت به فرم برای پرونده بعدی";
+                    receiptReturnNavigationPending = true;
+                    lastAvailabilityProbeUtc = DateTime.UtcNow;
                     browser.CoreWebView2.Navigate(OfficialUrl);
                 }
                 else
@@ -3753,6 +3767,12 @@ internal sealed class MainForm : Form
         if (!e.IsSuccess)
         {
             browserStatus.Text = "بارگذاری صفحه کامل نشد: " + e.WebErrorStatus;
+            if (receiptReturnNavigationPending)
+            {
+                receiptReturnNavigationPending = false;
+                lastAvailabilityProbeUtc = DateTime.UtcNow;
+                LocalData.Log("پایش سامانه", "بازگشت از صفحه رسید به فرم رسمی ناموفق شد؛ تلاش مجدد پس از فاصله کنترل‌شده انجام می‌شود.");
+            }
             if (activeApplicantId.HasValue && submissionFlowOpenedUtc != DateTime.MinValue)
             {
                 ApplicantProfile? failed = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == activeApplicantId.Value);
@@ -3790,6 +3810,11 @@ internal sealed class MainForm : Form
             return;
         }
         await CheckReceiptRouteAsync();
+        if (receiptReturnNavigationPending)
+        {
+            receiptReturnNavigationPending = false;
+            lastAvailabilityProbeUtc = DateTime.MinValue;
+        }
         string currentUrl = browser.Source?.ToString() ?? string.Empty;
         if (!IsReceiptUrl(currentUrl) && submissionFlowOpenedUtc != DateTime.MinValue)
             await HandleUnexpectedSubmissionNavigationAsync(currentUrl);
@@ -3845,6 +3870,7 @@ internal sealed class MainForm : Form
                 "HTML: yes" + Environment.NewLine + "TXT: yes" + Environment.NewLine + "PNG: " + (pngSaved ? "yes" : "no") + Environment.NewLine + "PDF: " + (pdfSaved ? "yes" : "no"), new UTF8Encoding(false));
 
             receiptSavedForCurrentPage = true; lastSavedUrl = url; receiptRetryAfter = DateTime.MinValue;
+            receiptReturnNavigationPending = false;
             if (activeApplicantId.HasValue)
             {
                 ApplicantProfile? active = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == activeApplicantId.Value);
