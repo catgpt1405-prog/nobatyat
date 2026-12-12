@@ -1,4 +1,4 @@
-Nobat Mini Browser — نسخه آزمایشی ۰.۱.۱
+Nobat Mini Browser — نسخه آزمایشی ۰.۱.۲
 
 این پروژه یک نمونه مستقل و بومی ویندوز برای نمایش محدود صفحات HTML است.
 هیچ کنترل WebView، WebView2، Edge، Chrome، Firefox یا موتور مرورگر ثالثی در این پروژه استفاده نشده است.
@@ -11,6 +11,7 @@ Nobat Mini Browser — نسخه آزمایشی ۰.۱.۱
 - محدودیت حجم هر پاسخ به ۵ مگابایت، نمایش حداکثر ۱۵۰۰ بلوک متنی و مهلت درخواست ۲۵ ثانیه.
 - پشتیبانی از charset اعلام‌شده در HTTP یا meta و کدگذاری‌های قدیمی از جمله کدپیج‌های فارسی.
 - جلوگیری از رقابت درخواست‌های ناوبری؛ درخواست قدیمی پس از شروع درخواست جدید نمی‌تواند وضعیت صفحه را بازنویسی کند.
+- آزمون خودکار parser با گزینهٔ `--self-test` برای بررسی متن فارسی، عنوان، پیوند نسبی، تشخیص charset و حذف اسکریپت/استایل از خروجی.
 - رد محتوای غیرمتنی مانند تصویر/ویدئو به‌جای تبدیل بایت‌های آن به متن.
 - عدم اجرای JavaScript یا محتوای فعال صفحه؛ HTML به کنترل‌های بومی تبدیل می‌شود.
 
@@ -20,6 +21,9 @@ Nobat Mini Browser — نسخه آزمایشی ۰.۱.۱
 
 ساخت در Windows
 در پوشه MiniBrowser اجرا کنید:
+  dotnet run --project NobatMiniBrowser.csproj -c Release -- --self-test
+
+برای ساخت executable:
   dotnet publish NobatMiniBrowser.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish
 
 فایل خروجی:
