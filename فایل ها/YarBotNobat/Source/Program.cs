@@ -3770,6 +3770,7 @@ internal sealed class MainForm : Form
             if (receiptReturnNavigationPending)
             {
                 receiptReturnNavigationPending = false;
+                receiptSavedForCurrentPage = true;
                 lastAvailabilityProbeUtc = DateTime.UtcNow;
                 LocalData.Log("پایش سامانه", "بازگشت از صفحه رسید به فرم رسمی ناموفق شد؛ تلاش مجدد پس از فاصله کنترل‌شده انجام می‌شود.");
             }
