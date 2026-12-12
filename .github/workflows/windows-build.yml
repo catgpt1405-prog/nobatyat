@@ -2,7 +2,7 @@ name: Build YarBotNobat (Windows)
 
 on:
   pull_request:
-    branches: [ main ]
+    branches: [ main, codex/safe-browser-and-queue ]
     paths:
       - 'فایل ها/YarBotNobat/**'
       - '.github/workflows/windows-build.yml'
