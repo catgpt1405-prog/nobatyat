@@ -1515,9 +1515,9 @@ internal sealed class MainForm : Form
     private DateTime submissionFlowOpenedUtc = DateTime.MinValue;
     private DateTime lastPowerRequestUtc = DateTime.MinValue;
     private readonly NotifyIcon tray = new() { Icon = SystemIcons.Application, Text = "یار بات نوبت", Visible = true };
-    private readonly System.Windows.Forms.Timer routeTimer = new() { Interval = 2000 };
+    private readonly System.Windows.Forms.Timer routeTimer = new() { Interval = 5000 };
     private readonly System.Windows.Forms.Timer clockTimer = new() { Interval = 1000 };
-    private readonly System.Windows.Forms.Timer queueTimer = new() { Interval = 1000 };
+    private readonly System.Windows.Forms.Timer queueTimer = new() { Interval = 2000 };
     private bool webReady;
     private bool isSavingReceipt;
     private bool receiptSavedForCurrentPage;
@@ -1583,7 +1583,7 @@ internal sealed class MainForm : Form
         UpdateQueueRuntimeStatus();
         Shown += async (_, _) =>
         {
-            KeepWindowsAwake();
+            if (appSettings.AutoQueueEnabled) KeepWindowsAwake(); else ReleaseWindowsAwake();
             ShowPage("browser");
             await InitializeBrowserAsync();
             if (startHidden) Hide();
@@ -2660,6 +2660,7 @@ internal sealed class MainForm : Form
             AppSettingsStore.Save(appSettings);
             if (appSettings.AutoQueueEnabled)
             {
+                KeepWindowsAwake();
                 // Begin/resume the persisted queue. The timer only starts one worker at a time.
                 queueTimer.Start();
                 LocalData.Log("صف خودکار", "کاربر دکمه شروع خودکار را روشن کرد؛ صف فعال شد.");
@@ -2667,6 +2668,7 @@ internal sealed class MainForm : Form
             }
             else
             {
+                ReleaseWindowsAwake();
                 // Stop future timer cycles; an operation already in progress is allowed to
                 // finish its current safe step so a profile is not left half-written.
                 queueTimer.Stop();
@@ -3815,10 +3817,23 @@ internal sealed class MainForm : Form
         lastPowerRequestUtc = DateTime.UtcNow;
     }
 
+    private void ReleaseWindowsAwake()
+    {
+        SetThreadExecutionState(EsContinuous);
+        lastPowerRequestUtc = DateTime.MinValue;
+    }
+
     private void UpdateClock()
     {
         if (globalStatus.IsDisposed) return;
-        if (DateTime.UtcNow - lastPowerRequestUtc > TimeSpan.FromMinutes(1)) KeepWindowsAwake();
+        if (appSettings.AutoQueueEnabled)
+        {
+            if (DateTime.UtcNow - lastPowerRequestUtc > TimeSpan.FromMinutes(1)) KeepWindowsAwake();
+        }
+        else if (lastPowerRequestUtc != DateTime.MinValue)
+        {
+            ReleaseWindowsAwake();
+        }
         string mode = appSettings.AutoQueueEnabled ? "حالت ۲۴ ساعته فعال" : "پایش دستی";
         globalStatus.Text = (webReady ? "● مرورگر آماده" : "● آماده‌سازی مرورگر") + " | " + mode + " | " + DateTime.Now.ToString("HH:mm:ss");
     }
