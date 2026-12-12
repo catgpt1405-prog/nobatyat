@@ -1568,7 +1568,7 @@ internal sealed class MainForm : Form
         }
         else if (string.IsNullOrWhiteSpace(appSettings.ScreenshotVbsPath))
         {
-            appSettings.ScreenshotVbsPath = @"C:\Users\feres\Desktop\Run.vbs";
+            appSettings.ScreenshotVbsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Run.vbs");
         }
         autoQueueToggleButton.FlatAppearance.BorderSize = 0;
         autoQueueToggleButton.Click += (_, _) => ToggleAutoQueue();
