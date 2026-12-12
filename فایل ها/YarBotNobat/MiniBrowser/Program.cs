@@ -10,6 +10,7 @@ internal static class Program
     [STAThread]
     private static void Main()
     {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         ApplicationConfiguration.Initialize();
         Application.Run(new BrowserForm());
     }
@@ -191,8 +192,9 @@ internal sealed class BrowserForm : Form
 
         activeNavigation?.Cancel();
         activeNavigation?.Dispose();
-        activeNavigation = new CancellationTokenSource();
-        CancellationToken token = activeNavigation.Token;
+        var navigationSource = new CancellationTokenSource();
+        activeNavigation = navigationSource;
+        CancellationToken token = navigationSource.Token;
 
         goButton.Enabled = false;
         reloadButton.Enabled = false;
@@ -205,6 +207,13 @@ internal sealed class BrowserForm : Form
                 uri, HttpCompletionOption.ResponseHeadersRead, token);
 
             response.EnsureSuccessStatusCode();
+
+            string? mediaType = response.Content.Headers.ContentType?.MediaType;
+            if (!string.IsNullOrWhiteSpace(mediaType) &&
+                !mediaType.Equals("text/html", StringComparison.OrdinalIgnoreCase) &&
+                !mediaType.Equals("application/xhtml+xml", StringComparison.OrdinalIgnoreCase) &&
+                !mediaType.Equals("text/plain", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"نوع محتوای {mediaType} در مرورگر متنی پشتیبانی نمی‌شود.");
 
             long? declaredLength = response.Content.Headers.ContentLength;
             if (declaredLength > MaximumResponseBytes)
@@ -225,8 +234,16 @@ internal sealed class BrowserForm : Form
                 await memory.WriteAsync(buffer.AsMemory(0, read), token);
             }
 
+            token.ThrowIfCancellationRequested();
             Uri finalUri = response.RequestMessage?.RequestUri ?? uri;
-            string html = DecodeResponse(memory.ToArray(), response.Content.Headers.ContentType?.CharSet);
+            if (finalUri.Scheme is not ("http" or "https"))
+                throw new InvalidDataException("تغییر مسیر به نشانی غیرمجاز متوقف شد.");
+
+            byte[] responseBytes = memory.ToArray();
+            string charset = response.Content.Headers.ContentType?.CharSet
+                ?? MiniHtmlParser.ReadCharset(responseBytes)
+                ?? "utf-8";
+            string html = DecodeResponse(responseBytes, charset);
             IReadOnlyList<HtmlBlock> blocks = MiniHtmlParser.Parse(html);
             string title = MiniHtmlParser.ReadTitle(html);
 
@@ -238,25 +255,28 @@ internal sealed class BrowserForm : Form
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            SetStatus("بارگذاری لغو شد.");
+            // A newer navigation replaced this request; do not overwrite its status.
         }
         catch (HttpRequestException ex)
         {
-            ShowError("خطای شبکه یا پاسخ HTTP", ex.Message);
+            if (!token.IsCancellationRequested) ShowError("خطای شبکه یا پاسخ HTTP", ex.Message);
         }
         catch (InvalidDataException ex)
         {
-            ShowError("صفحه قابل نمایش نیست", ex.Message);
+            if (!token.IsCancellationRequested) ShowError("صفحه قابل نمایش نیست", ex.Message);
         }
         catch (Exception ex)
         {
-            ShowError("خطا در نمایش صفحه", ex.Message);
+            if (!token.IsCancellationRequested) ShowError("خطا در نمایش صفحه", ex.Message);
         }
         finally
         {
-            goButton.Enabled = true;
-            reloadButton.Enabled = true;
-            UpdateNavigationButtons();
+            if (ReferenceEquals(activeNavigation, navigationSource) && !IsDisposed && !Disposing)
+            {
+                goButton.Enabled = true;
+                reloadButton.Enabled = true;
+                UpdateNavigationButtons();
+            }
         }
     }
 
@@ -420,6 +440,8 @@ internal static class MiniHtmlParser
     private static readonly Regex TagName = new(@"^</?\s*([a-zA-Z0-9]+)", RegexOptions.Compiled);
     private static readonly Regex HrefAttribute = new(@"\bhref\s*=\s*(?:""([^""]*)""|'([^']*)'|([^\s>]+))", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex TitlePattern = new(@"<title\b[^>]*>([\s\S]*?)</title>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex MetaCharsetPattern = new(@"<meta\b[^>]*charset\s*=\s*[""']?\s*([a-zA-Z0-9._:-]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private const int MaximumRenderedBlocks = 1500;
     private static readonly Regex StripTags = new(@"<[^>]+>", RegexOptions.Compiled);
     private static readonly HashSet<string> BlockTags = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -428,6 +450,14 @@ internal static class MiniHtmlParser
         "h6", "header", "hr", "li", "main", "ol", "p", "pre", "section", "table",
         "tr", "td", "th", "ul"
     };
+
+    public static string? ReadCharset(byte[] bytes)
+    {
+        int length = Math.Min(bytes.Length, 8192);
+        string header = Encoding.ASCII.GetString(bytes, 0, length);
+        Match match = MetaCharsetPattern.Match(header);
+        return match.Success ? match.Groups[1].Value : null;
+    }
 
     public static string ReadTitle(string html)
     {
@@ -464,6 +494,7 @@ internal static class MiniHtmlParser
 
         foreach (Match tokenMatch in Tokens.Matches(html))
         {
+            if (result.Count >= MaximumRenderedBlocks) break;
             string token = tokenMatch.Value;
             if (token.StartsWith("<!--", StringComparison.Ordinal)) continue;
 
@@ -481,7 +512,7 @@ internal static class MiniHtmlParser
                     continue;
                 }
 
-                if (!closing && name is "script" or "style" or "noscript" or "svg")
+                if (!closing && name is "head" or "script" or "style" or "noscript" or "svg" or "iframe" or "template")
                 {
                     if (inLink) linkText.Clear(); else text.Clear();
                     skipTag = name;
