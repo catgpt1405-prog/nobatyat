@@ -290,6 +290,7 @@ internal sealed class BrowserForm : Form
                 return Encoding.GetEncoding(normalized).GetString(bytes);
             }
             catch (ArgumentException) { }
+            catch (NotSupportedException) { }
         }
 
         using var stream = new MemoryStream(bytes);
