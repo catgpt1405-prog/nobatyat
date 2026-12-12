@@ -3269,8 +3269,8 @@ internal sealed class MainForm : Form
                     invalid.push(fieldName + ':SELECT_NOT_FOUND');
                     continue;
                   }
-                  const wanted = String(value).replace(/\\s+/g, ' ').trim();
-                  const option = Array.from(select.options).find(o => o.textContent.replace(/\\s+/g, ' ').trim() === wanted);
+                  const wanted = String(value).replace(/\s+/g, ' ').trim();
+                  const option = Array.from(select.options).find(o => o.textContent.replace(/\s+/g, ' ').trim() === wanted);
                   if (option) {
                     select.selectedIndex = option.index;
                     dispatch(select);
@@ -3290,7 +3290,7 @@ internal sealed class MainForm : Form
                   if (String(value).trim()) invalid.push(name + ':FIELD_DISABLED');
                   continue;
                 }
-                if (el.type === 'date' && value && !/^\\d{4}-\\d{2}-\\d{2}$/.test(value)) {
+                if (el.type === 'date' && value && !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
                   invalid.push(name + ':DATE_FORMAT');
                   continue;
                 }
@@ -3334,6 +3334,29 @@ internal sealed class MainForm : Form
                 }
                 else MessageBox.Show("فرم نوبت پیدا نشد. دکمه بازکردن فرم رسمی را بزنید و دوباره تلاش کنید.");
                 return;
+            }
+
+            string? fillSummaryJson = JsonSerializer.Deserialize<string>(result);
+            if (string.IsNullOrWhiteSpace(fillSummaryJson))
+                throw new InvalidOperationException("نتیجه انتقال فیلدهای فرم قابل خواندن نیست.");
+
+            using (JsonDocument fillSummary = JsonDocument.Parse(fillSummaryJson))
+            {
+                JsonElement root = fillSummary.RootElement;
+                if (!root.TryGetProperty("status", out JsonElement fillStatus) ||
+                    !string.Equals(fillStatus.GetString(), "OK", StringComparison.Ordinal))
+                    throw new InvalidOperationException("فرم نتیجه معتبر برای انتقال اطلاعات برنگرداند.");
+
+                if (root.TryGetProperty("invalid", out JsonElement invalidFields) &&
+                    invalidFields.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (JsonElement invalidField in invalidFields.EnumerateArray())
+                    {
+                        string? fieldName = invalidField.GetString();
+                        if (!string.IsNullOrWhiteSpace(fieldName))
+                            missing.Add("فیلد فرم قابل تکمیل نبود: " + fieldName);
+                    }
+                }
             }
 
             bool fileUploaded = false;
