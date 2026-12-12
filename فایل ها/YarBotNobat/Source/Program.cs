@@ -3393,6 +3393,29 @@ internal sealed class MainForm : Form
             throw new InvalidOperationException("سامانه فایل انتخاب‌شده را در ورودی تذکره تأیید نکرد.");
     }
 
+    private void MarkActiveApplicantForReview(string issue, string result)
+    {
+        if (!activeApplicantId.HasValue) return;
+
+        ApplicantProfile? profile = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == activeApplicantId.Value);
+        if (profile == null)
+        {
+            SetActiveApplicant(null);
+            return;
+        }
+
+        profile.Status = "نیازمند بررسی";
+        profile.LastError = ShortError(issue, 900);
+        profile.LastResult = result;
+        SaveProfileObject(profile);
+        SetActiveApplicant(null);
+        submissionFlowOpenedUtc = DateTime.MinValue;
+        LocalData.Log("اعتبارسنجی پرونده", $"پرونده با شناسه {profile.Id} به علت نقص اطلاعات فرم به بررسی دستی منتقل شد.");
+        ReloadQueue();
+        ReloadProfiles();
+        RefreshDashboardIfVisible();
+    }
+
     private async Task<bool> OpenCaptchaForCurrentFormAsync(bool requireOperatorApproval = true)
     {
         if (!webReady || browser.CoreWebView2 == null)
@@ -3526,19 +3549,23 @@ internal sealed class MainForm : Form
                     if (requireOperatorApproval) MessageBox.Show("CAPTCHA در صفحه شناسایی شد، اما پنجره تأیید باز نشد. صفحه را بررسی کنید.");
                     break;
                 case "INVALID_BIRTH_DATE":
-                    browserStatus.Text = "تاریخ تولد نامعتبر است؛ دکمه نهایی زده نشد.";
+                    MarkActiveApplicantForReview("تاریخ تولد در فرم رسمی نامعتبر است؛ قالب مورد انتظار YYYY/MM/DD است.", "تاریخ تولد نامعتبر بود؛ پرونده برای اصلاح به بررسی منتقل شد.");
+                    browserStatus.Text = "تاریخ تولد نامعتبر است؛ دکمه نهایی زده نشد و پرونده برای اصلاح ثبت شد.";
                     if (requireOperatorApproval) MessageBox.Show("تاریخ تولد باید با قالب YYYY/MM/DD و تاریخ معتبر وارد شود.");
                     break;
                 case "FILE_REQUIRED":
-                    browserStatus.Text = "فایل تذکره در فرم انتخاب نشده است؛ دکمه نهایی زده نشد.";
+                    MarkActiveApplicantForReview("فایل تذکره در فرم رسمی انتخاب نشده یا قابل خواندن نیست.", "مدرک در ورودی فرم موجود نبود؛ پرونده برای اصلاح به بررسی منتقل شد.");
+                    browserStatus.Text = "فایل تذکره در فرم انتخاب نشده است؛ دکمه نهایی زده نشد و پرونده برای اصلاح ثبت شد.";
                     if (requireOperatorApproval) MessageBox.Show("فایل تذکره در فرم انتخاب نشده است. ابتدا پرونده را دوباره تکمیل کنید یا فایل را دستی انتخاب کنید.");
                     break;
                 case "INVALID_FIELDS":
-                    browserStatus.Text = "فرم هنوز فیلد اجباری خالی یا نامعتبر دارد؛ دکمه نهایی زده نشد.";
+                    MarkActiveApplicantForReview("یک یا چند فیلد اجباری فرم رسمی خالی یا نامعتبر است.", "اعتبارسنجی فرم ناموفق بود؛ پرونده برای اصلاح به بررسی منتقل شد.");
+                    browserStatus.Text = "فرم هنوز فیلد اجباری خالی یا نامعتبر دارد؛ دکمه نهایی زده نشد و پرونده ثبت شد.";
                     if (requireOperatorApproval) MessageBox.Show("فرم هنوز فیلد اجباری خالی یا نامعتبر دارد. پیام خود سامانه را بررسی کنید.");
                     break;
                 case string invalidFields when invalidFields.StartsWith("INVALID_FIELDS:", StringComparison.Ordinal):
                     string fieldNames = invalidFields.Substring("INVALID_FIELDS:".Length);
+                    MarkActiveApplicantForReview("فیلدهای نامعتبر فرم: " + fieldNames, "اعتبارسنجی فرم ناموفق بود؛ نام فیلدهای نیازمند اصلاح در پرونده ذخیره شد.");
                     browserStatus.Text = "فیلدهای نامعتبر فرم: " + ShortError(fieldNames, 220);
                     LocalData.Log("اعتبارسنجی فرم", "فیلدهای مانع کلیک نهایی: " + fieldNames);
                     if (requireOperatorApproval) MessageBox.Show("این فیلدها باید تکمیل یا اصلاح شوند؛ دکمه نهایی زده نشد:\n" + fieldNames);
