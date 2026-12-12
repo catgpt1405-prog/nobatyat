@@ -532,6 +532,14 @@ internal static class MiniHtmlParser
 
     public static IReadOnlyList<HtmlBlock> Parse(string html)
     {
+        // Strip entire non-visible/active subtrees before tokenization. This is
+        // intentionally conservative: the mini-browser displays static text only.
+        html = Regex.Replace(
+            html,
+            @"<(head|script|style|noscript|svg|iframe|template)\b[^>]*>[\s\S]*?</\1\s*>",
+            string.Empty,
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
         var result = new List<HtmlBlock>();
         var text = new StringBuilder();
         var linkText = new StringBuilder();
