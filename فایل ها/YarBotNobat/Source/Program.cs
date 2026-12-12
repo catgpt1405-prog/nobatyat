@@ -1947,7 +1947,6 @@ internal sealed class MainForm : Form
         info.Resize += (_, _) =>
         {
             actions.Location = new Point(Math.Max(330, info.ClientSize.Width - actions.Width - 8), 10);
-            queueRuntimeLabel.MaximumSize = new Size(Math.Max(170, info.ClientSize.Width - 210), 0);
         };
         page.Controls.Add(info, 0, 0);
         StyleGrid(queueGrid); queueGrid.Columns.Clear();
@@ -2091,7 +2090,7 @@ internal sealed class MainForm : Form
                    "• اجرای خودکار هنگام ورود ویندوز فعال است و برنامه را پس از ورود کاربر به‌صورت پس‌زمینه اجرا می‌کند. روشن‌شدن پس از قطع برق به تنظیمات BIOS/UEFI بستگی دارد.\n" +
                    "• رسید در مرورگر داخلی پایش و پس از شناسایی ذخیره می‌شود.\n" +
                    "• Run.vbs از کل دسکتاپ تصویر می‌گیرد؛ تصویر ممکن است پنجره‌ها و اطلاعات دیگر را نیز شامل شود.\n" +
-                   "• هنگام پیام تکمیل ظرفیت، همان پرونده در انتظار می‌ماند؛ محتوای صفحه هر ۲ ثانیه بررسی می‌شود و در صورت ادامه نبود فرم، پس از حدود ۳۰ ثانیه یک‌بار صفحه تازه‌سازی می‌شود. این نسخه چند درخواست هم‌زمان یا پنجره‌های موازی نمی‌فرستد. CAPTCHA موجود در فرم ذخیره‌شده همچنان به تأیید معتبر نیاز دارد.",
+                   "• هنگام پیام تکمیل ظرفیت، همان پرونده در انتظار می‌ماند؛ DOM صفحه هر ۳۰ ثانیه بررسی می‌شود و در صورت آماده‌نشدن فرم، پس از حدود پنج دقیقه یک‌بار صفحه تازه‌سازی می‌شود. این نسخه از یک نشست مرورگر استفاده می‌کند و چند درخواست هم‌زمان یا پنجره‌های موازی نمی‌فرستد. CAPTCHA و مرحله نهایی فقط با تأیید انسانی ادامه می‌یابد.",
             AutoSize = true, MaximumSize = new Size(1050, 0), Location = new Point(22, 75),
             ForeColor = AppTheme.Text, Font = AppTheme.Body
         });
@@ -3644,6 +3643,25 @@ internal sealed class MainForm : Form
                 SetActiveApplicant(null);
                 submissionFlowOpenedUtc = DateTime.MinValue;
                 ReloadQueue(); ReloadProfiles();
+            }
+            else if (appSettings.AutoQueueEnabled && activeApplicantId.HasValue)
+            {
+                ApplicantProfile? waiting = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == activeApplicantId.Value);
+                if (waiting?.Status == "در انتظار ظرفیت")
+                {
+                    string address = browser.Source?.ToString() ?? OfficialUrl;
+                    if (Uri.TryCreate(address, UriKind.Absolute, out Uri? uri))
+                        address = uri.GetLeftPart(UriPartial.Path);
+                    string error = ShortError($"خطای شبکه در پایش: {e.WebErrorStatus} | آدرس: {address}");
+                    if (!string.Equals(waiting.LastError, error, StringComparison.Ordinal))
+                    {
+                        waiting.LastError = error;
+                        waiting.LastResult = "خطای موقت شبکه هنگام پایش ثبت شد؛ پرونده در انتظار ظرفیت حفظ می‌شود.";
+                        SaveProfileObject(waiting);
+                        LocalData.Log("خطای پایش", $"خطای شبکه برای پرونده {waiting.Get("name")} ثبت شد؛ پایش با فاصله کنترل‌شده ادامه می‌یابد.");
+                        ReloadQueue(); ReloadProfiles();
+                    }
+                }
             }
             return;
         }
