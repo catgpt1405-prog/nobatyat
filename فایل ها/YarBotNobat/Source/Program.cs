@@ -1009,13 +1009,13 @@ internal static class LocalData
 
 internal sealed class YarBotAppSettings
 {
-    // Default to the exact script location supplied by the user.
-    public string ScreenshotVbsPath { get; set; } = @"C:\Users\feres\Desktop\Run.vbs";
+    // Resolve the current Windows user's Desktop instead of hard-coding another account name.
+    public string ScreenshotVbsPath { get; set; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Run.vbs");
     public bool AutoRunScreenshotWhenCaptchaOpens { get; set; } = true;
     // One-time migration prevents overwriting a path the user later selects in Settings.
     public bool ScreenshotVbsDefaultPathMigrated { get; set; }
     // Queue preparation is enabled by default; it only prefills one profile at a time.
-    public bool AutoQueueEnabled { get; set; } = true;
+    public bool AutoQueueEnabled { get; set; } = false;
     // Start the app in the notification area after the current Windows user signs in.
     public bool StartWithWindows { get; set; } = true;
     // Persisted so a restart never silently starts a second applicant while one is awaiting review.
@@ -1426,7 +1426,7 @@ internal sealed class ExcelImportPreviewForm : Form
 
 internal sealed class MainForm : Form
 {
-    private const string OfficialUrl = "http://ivsf.gsia.gov.af/appointment_form";
+    private const string OfficialUrl = "https://ivsf.gsia.gov.af/appointment_form";
     private const string ReceiptPath = "/appointmetn_teckit";
     private const uint EsContinuous = 0x80000000;
     private const uint EsSystemRequired = 0x00000001;
@@ -1530,7 +1530,7 @@ internal sealed class MainForm : Form
     public MainForm(bool hidden)
     {
         startHidden = hidden;
-        Text = "یار بات نوبت | مدیریت هوشمند پرونده‌ها | نسخه ۲.۳.۲";
+        Text = "یار بات نوبت | مدیریت هوشمند پرونده‌ها | نسخه ۲.۳.۵";
         Width = 1400; Height = 900; MinimumSize = new Size(1040, 690);
         StartPosition = FormStartPosition.CenterScreen;
         RightToLeft = RightToLeft.Yes; RightToLeftLayout = true;
@@ -1553,7 +1553,7 @@ internal sealed class MainForm : Form
         }
         if (!appSettings.ScreenshotVbsDefaultPathMigrated)
         {
-            appSettings.ScreenshotVbsPath = @"C:\Users\feres\Desktop\Run.vbs";
+            appSettings.ScreenshotVbsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Run.vbs");
             appSettings.AutoRunScreenshotWhenCaptchaOpens = true;
             appSettings.ScreenshotVbsDefaultPathMigrated = true;
             try
@@ -3249,39 +3249,16 @@ internal sealed class MainForm : Form
             bool profileReady = missing.Count == 0 && fileUploaded;
             profile.LastError = profileReady ? "" : ShortError(string.Join(" | ", missing));
             profile.LastResult = profileReady ? "اطلاعات و فایل آماده؛ منتظر مرحله بعدی سامانه" : "آماده‌سازی ناموفق؛ پرونده برای بررسی ثبت شد.";
-            bool finalActionStarted = false;
             if (profileReady)
             {
+                // Filling a profile is preparation only. The official Submit button must
+                // never be activated by the background queue; the operator reviews the
+                // data and explicitly starts the security/submit step from the UI.
                 profile.Status = "آماده تأیید";
-                profile.LastResult = "فرم و فایل آماده شد؛ دکمه رسمی Submit در حال فعال‌شدن است.";
+                profile.LastResult = "اطلاعات و مدرک آماده است؛ برای بازبینی و اقدام نهایی کاربر منتظر می‌ماند.";
                 SaveProfileObject(profile);
                 SetActiveApplicant(profile.Id);
-                LocalData.Log("صف", $"پرونده {profile.Get("name")} کامل شد؛ دکمه رسمی Submit به‌صورت خودکار فعال می‌شود.");
-
-                // Automatic queue mode must also press the portal's official Submit button.
-                // That button only opens the CAPTCHA modal; the portal submits the form
-                // itself only after a valid CAPTCHA token is supplied by the user.
-                if (automaticQueue)
-                {
-                    finalActionStarted = await OpenCaptchaForCurrentFormAsync(requireOperatorApproval: false);
-                    if (finalActionStarted)
-                    {
-                        profile.Status = lastSubmitNeedsCaptcha ? "آماده تأیید" : "در حال تکمیل";
-                        profile.LastResult = lastSubmitNeedsCaptcha
-                            ? "دکمه رسمی زده شد؛ CAPTCHA فعال است و منتظر تأیید معتبر است."
-                            : "دکمه رسمی زده شد؛ CAPTCHA شناسایی نشد و منتظر نتیجه سامانه است.";
-                        SaveProfileObject(profile);
-                    }
-                    if (!finalActionStarted)
-                    {
-                        profile.Status = "نیازمند بررسی";
-                        profile.LastError = ShortError("اطلاعات و فایل منتقل شدند، اما دکمه رسمی Submit یا پنجره CAPTCHA باز نشد. " + browserStatus.Text);
-                        profile.LastResult = "کلیک رسمی فرم ناموفق بود؛ پرونده برای بررسی دستی متوقف شد.";
-                        SaveProfileObject(profile);
-                        SetActiveApplicant(null);
-                        LocalData.Log("خطای دکمه نهایی", $"کلیک روی #submitAppointment برای پرونده {profile.Get("name")} موفق نبود.");
-                    }
-                }
+                LocalData.Log("صف", $"پرونده {profile.Get("name")} آماده شد؛ هیچ کلیک یا ارسالی در مرحله نهایی انجام نشد و تأیید کاربر لازم است.");
             }
             else
             {
@@ -3295,35 +3272,22 @@ internal sealed class MainForm : Form
             string message = "اطلاعات متنی پرونده به فرم منتقل شد.\n" + uploadMessage + "\n\n";
             if (missing.Count > 0)
                 message += "مواردی که باید اصلاح یا تکمیل شوند:\n" + string.Join("، ", missing) + "\n\n";
-            bool needsReview = !profileReady || (automaticQueue && !finalActionStarted);
             message += !profileReady
                 ? "این پرونده کامل نیست و به وضعیت «نیازمند بررسی» منتقل شد. پس از اصلاح، دوباره آن را به صف اضافه کنید."
-                : automaticQueue && finalActionStarted && lastSubmitNeedsCaptcha
-                    ? "دکمه رسمی Submit زده شد و CAPTCHA در این صفحه فعال است؛ ادامه فقط با تأیید معتبر سامانه انجام می‌شود."
-                    : automaticQueue && finalActionStarted
-                        ? "نشانه CAPTCHA در صفحه دیده نشد؛ دکمه رسمی سامانه اجرا شد و برنامه منتظر نتیجه یا رسید است."
-                        : automaticQueue
-                            ? "اقدام رسمی فرم آغاز نشد؛ علت در پرونده ثبت شد و بررسی لازم است."
-                        : "پرونده آماده بررسی است. تأیید امنیتی و ارسال باید توسط اپراتور انجام شود؛ پس از ذخیره رسید، صف خودکار پرونده بعدی را آماده می‌کند.";
+                : "پرونده آماده بازبینی است. صف خودکار دکمه Submit را کلیک نمی‌کند و هیچ ارسال نهایی انجام نمی‌دهد؛ پس از بررسی اطلاعات و مدرک، خودتان مرحله تأیید امنیتی و ارسال را آغاز کنید.";
 
-            browserStatus.Text = automaticQueue && profileReady && !finalActionStarted
-                ? "دکمه نهایی باز نشد؛ پرونده برای بررسی منتقل شد."
-                : profileReady && automaticQueue && lastSubmitNeedsCaptcha
-                    ? "دکمه رسمی Submit زده شد؛ تأیید معتبر امنیتی لازم است و صف تا نتیجه متوقف می‌ماند."
-                    : profileReady && automaticQueue
-                        ? "دکمه رسمی سامانه اجرا شد؛ برنامه منتظر نتیجه یا رسید است."
-                    : profileReady
-                        ? "پرونده آماده تأیید اپراتور است؛ صف تا ذخیره رسید متوقف می‌ماند."
-                        : "پرونده نیازمند بررسی است؛ صف به پرونده بعدی ادامه می‌دهد.";
+            browserStatus.Text = profileReady
+                ? "اطلاعات و مدرک آماده است؛ ارسال نهایی فقط با اقدام صریح شما انجام می‌شود."
+                : "پرونده نیازمند بررسی است؛ علت در پرونده ذخیره شد.";
             ReloadQueue(); ReloadProfiles(); RefreshDashboardIfVisible();
             if (!automaticQueue)
                 MessageBox.Show(message, "نتیجه تکمیل فرم", MessageBoxButtons.OK,
                     profileReady ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
             else
-                ShowBalloon(!needsReview ? "اقدام رسمی انجام شد" : "پرونده نیازمند بررسی است",
-                    !needsReview
-                        ? (lastSubmitNeedsCaptcha ? "CAPTCHA فعال است؛ پس از تأیید معتبر سامانه ادامه می‌یابد." : "منتظر نتیجه رسمی یا رسید سامانه هستیم.")
-                        : "علت نقص یا خطای دکمه نهایی در پرونده ذخیره شد.");
+                ShowBalloon(profileReady ? "پرونده آماده بازبینی است" : "پرونده نیازمند بررسی است",
+                    profileReady
+                        ? "صف خودکار فقط اطلاعات را آماده کرده است؛ برای تأیید امنیتی و ارسال نهایی اقدام کنید."
+                        : "علت نقص یا خطا در پرونده ذخیره شد.");
         }
         catch (Exception ex)
         {
