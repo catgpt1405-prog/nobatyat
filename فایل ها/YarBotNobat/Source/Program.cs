@@ -1502,7 +1502,7 @@ internal sealed class MainForm : Form
     private readonly CheckBox startupCheck = new() { Text = "اجرای خودکار هنگام ورود به ویندوز", AutoSize = true, ForeColor = AppTheme.Text, Font = AppTheme.Body };
     private readonly TextBox screenshotVbsPathBox = new() { Font = AppTheme.Body, BorderStyle = BorderStyle.FixedSingle, RightToLeft = RightToLeft.No };
     private readonly CheckBox autoRunScreenshotCheck = new() { Text = "اجرای خودکار اسکرین‌شات پس از کلیک دکمه رسمی", AutoSize = true, ForeColor = AppTheme.Text, Font = AppTheme.Body };
-    private readonly Button autoQueueToggleButton = new() { Width = 158, Height = 38, FlatStyle = FlatStyle.Flat, Font = new Font("Segoe UI", 9, FontStyle.Bold), ForeColor = Color.White, Cursor = Cursors.Hand };
+    private readonly Button autoQueueToggleButton = new() { Width = 185, Height = 38, FlatStyle = FlatStyle.Flat, Font = new Font("Segoe UI", 9, FontStyle.Bold), ForeColor = Color.White, Cursor = Cursors.Hand };
     private readonly Label queueRuntimeLabel = new() { AutoSize = true, ForeColor = AppTheme.Green, Font = AppTheme.Small };
     private YarBotAppSettings appSettings = new();
     private bool screenshotHelperLaunchedForCurrentCaptcha;
@@ -2692,13 +2692,13 @@ internal sealed class MainForm : Form
     {
         if (autoQueueToggleButton.IsDisposed) return;
         bool enabled = appSettings.AutoQueueEnabled;
-        autoQueueToggleButton.Text = enabled ? "■ توقف خودکار" : "▶ شروع خودکار";
+        autoQueueToggleButton.Text = enabled ? "■ توقف پایش" : "▶ شروع پایش ظرفیت";
         autoQueueToggleButton.BackColor = enabled ? Color.FromArgb(190, 45, 55) : AppTheme.Green;
         autoQueueToggleButton.ForeColor = Color.White;
         autoQueueToggleButton.FlatAppearance.MouseOverBackColor = enabled
             ? Color.FromArgb(155, 35, 45)
             : Color.FromArgb(12, 118, 78);
-        autoQueueToggleButton.AccessibleName = enabled ? "توقف پردازش خودکار صف" : "شروع پردازش خودکار صف";
+        autoQueueToggleButton.AccessibleName = enabled ? "توقف پایش ظرفیت سامانه" : "شروع پایش ظرفیت سامانه";
     }
 
     private void UpdateQueueRuntimeStatus()
