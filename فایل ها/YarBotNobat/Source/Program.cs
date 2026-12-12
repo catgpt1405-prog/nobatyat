@@ -3323,7 +3323,7 @@ internal sealed class MainForm : Form
             string result = await browser.CoreWebView2.ExecuteScriptAsync(script);
             if (result.Contains("FORM_NOT_FOUND", StringComparison.Ordinal))
             {
-                profile.LastError = "فرم appointment-form در صفحه جاری پیدا نشد.";
+                profile.LastError = ShortError($"آدرس جاری: {browser.Source} | فرم appointment-form در صفحه جاری پیدا نشد.");
                 profile.LastResult = "آماده‌سازی انجام نشد؛ فرم دوباره بررسی می‌شود.";
                 if (automaticQueue)
                 {
@@ -3357,6 +3357,17 @@ internal sealed class MainForm : Form
                             missing.Add("فیلد فرم قابل تکمیل نبود: " + fieldName);
                     }
                 }
+
+                string actualReturnDate = root.TryGetProperty("dateValue", out JsonElement dateElement)
+                    ? dateElement.GetString() ?? ""
+                    : "";
+                string actualBirthDate = root.TryGetProperty("birthValue", out JsonElement birthElement)
+                    ? birthElement.GetString() ?? ""
+                    : "";
+                if (!string.Equals(actualReturnDate, returnDate, StringComparison.Ordinal))
+                    missing.Add("تاریخ آخرین بازگشت به فرم منتقل نشد یا مقدار آن با پرونده مطابقت ندارد");
+                if (!string.Equals(actualBirthDate, birthDate, StringComparison.Ordinal))
+                    missing.Add("تاریخ تولد به فرم منتقل نشد یا مقدار آن با پرونده مطابقت ندارد");
             }
 
             bool fileUploaded = false;
@@ -3427,7 +3438,7 @@ internal sealed class MainForm : Form
         {
             LocalData.Log("خطا", "انتقال اطلاعات فرم ناموفق بود: " + ex.Message);
             profile.Status = "نیازمند بررسی";
-            profile.LastError = ShortError(ex.Message);
+            profile.LastError = ShortError($"آدرس جاری: {browser.Source} | {ex.Message}");
             profile.LastResult = "خطا هنگام تکمیل فرم؛ پرونده بعدی در چرخه صف بررسی می‌شود.";
             SaveProfileObject(profile);
             SetActiveApplicant(null);
@@ -3748,7 +3759,7 @@ internal sealed class MainForm : Form
                 if (failed != null)
                 {
                     failed.Status = "نیازمند بررسی";
-                    failed.LastError = "خطای بارگذاری/ارسال صفحه: " + e.WebErrorStatus;
+                    failed.LastError = ShortError($"آدرس جاری: {browser.Source} | خطای بارگذاری/ارسال صفحه: {e.WebErrorStatus}");
                     failed.LastResult = "نتیجه ارسال نامشخص؛ برای جلوگیری از ارسال تکراری بررسی لازم است.";
                     SaveProfileObject(failed);
                     LocalData.Log("خطای ثبت", $"خطای ناوبری برای پرونده {failed.Get("name")}: {e.WebErrorStatus}");
