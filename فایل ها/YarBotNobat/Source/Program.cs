@@ -106,7 +106,7 @@ internal static class FormSchema
         new("email_address", "ایمیل", false, "email"),
         new("post_address", "آدرس پوستی"),
         new("team", "محل ثبت‌نام", true, "select", Choice(("زاهدان", "team2"), ("مشهد", "team3"))),
-        new("team2_detail", "نوع سند برای زاهدان", false, "select", Choice(("پاسپورت خانوار", "foreign"))),
+        new("team2_detail", "نوع سند برای زاهدان", false, "select", Choice(("پاسپورت خانوار (دارای نوبت کفالت)", "foreign"))),
         new("team3_detail", "نوع سند برای مشهد", false, "select", Choice(
             ("پاسپورت خانوار (دارای نوبت کفالت)", "foreign"), ("کارت آمایش", "foreign"),
             ("برگه سرشماری", "foreign"), ("پاسپورت اقامت", "foreign"))),
@@ -406,7 +406,7 @@ internal static class ExcelApplicantService
         AddListValidation(validations, headers, "occupation", "شغل آزاد,کارگر ماهر,بیکار,دیگر", "وظیفه", "یکی از گزینه‌ها را انتخاب کنید.");
         AddListValidation(validations, headers, "marital_status", "متأهل,مجرد", "حالت مدنی", "یکی از گزینه‌ها را انتخاب کنید.");
         AddListValidation(validations, headers, "team", "زاهدان,مشهد", "محل ثبت‌نام", "محل موردنظر را انتخاب کنید.");
-        AddListValidation(validations, headers, "team2_detail", "پاسپورت خانوار", "نوع سند زاهدان", "نوع سند را انتخاب کنید.");
+        AddListValidation(validations, headers, "team2_detail", "پاسپورت خانوار (دارای نوبت کفالت)", "نوع سند زاهدان", "نوع سند را انتخاب کنید.");
         AddListValidation(validations, headers, "team3_detail", "پاسپورت خانوار (دارای نوبت کفالت),کارت آمایش,برگه سرشماری,پاسپورت اقامت", "نوع سند مشهد", "نوع سند را انتخاب کنید.");
         AddListValidation(validations, headers, "وضعیت پرونده", "پیش‌نویس,در صف,در انتظار,نیازمند بررسی", "وضعیت پرونده", "وضعیت اولیه پرونده را انتخاب کنید.");
 
@@ -3307,16 +3307,9 @@ internal sealed class MainForm : Form
             values["last_return_date_to_afghanistan"] = returnDate;
 
         string json = JsonSerializer.Serialize(values);
-        string fieldNamesJson = JsonSerializer.Serialize(FormSchema.Fields
-            .Select(x => x.Name switch
-            {
-                "team2_detail" => "team2",
-                "team3_detail" => "team3",
-                _ => x.Name
-            })
-            .Concat(["team2", "team3"])
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray());
+        // Use the exact field names exposed by the official form HTML.
+        // team2/team3 are option values for the "team" select, not field names.
+        string fieldNamesJson = JsonSerializer.Serialize(FormSchema.Fields.Select(x => x.Name).ToArray());
         string script = """
             (function(values, fieldNames) {
               const form = document.querySelector('form.appointment-form');
@@ -3361,10 +3354,7 @@ internal sealed class MainForm : Form
                 if (typeof window.showSubOptions === 'function') window.showSubOptions();
               }
 
-              const siteFieldName = name => ({
-                team2_detail: 'team2',
-                team3_detail: 'team3'
-              })[name] || name;
+              // FormSchema names match the site's actual [name] attributes.
               const normalizeOptionText = value => String(value ?? '')
                 .normalize('NFKC')
                 .replace(/[\u064A\u0649]/g, 'ی')
@@ -3377,7 +3367,7 @@ internal sealed class MainForm : Form
               for (const [name, value] of Object.entries(values)) {
                 if (name.startsWith('__label:')) {
                   const fieldName = name.substring(8);
-                  const siteName = siteFieldName(fieldName);
+                  const siteName = fieldName;
                   const select = form.elements.namedItem(siteName);
                   if (!select || !select.options) {
                     invalid.push(siteName + ':SELECT_NOT_FOUND');
@@ -3386,9 +3376,15 @@ internal sealed class MainForm : Form
                   const rawValue = values[fieldName] ?? values[siteName] ?? '';
                   const wanted = normalizeOptionText(value);
                   const options = Array.from(select.options);
-                  const option = options.find(o => String(o.value) === String(rawValue) && String(rawValue).trim() !== '')
-                    || options.find(o => normalizeOptionText(o.textContent) === wanted)
-                    || options.find(o => normalizeOptionText(o.label) === wanted);
+                  // Labels are authoritative when option values are duplicated (e.g. all
+                  // document types on the portal use value="foreign").
+                  const option = options.find(o => normalizeOptionText(o.textContent) === wanted)
+                    || options.find(o => normalizeOptionText(o.label) === wanted)
+                    || (() => {
+                      const sameValue = options.filter(o =>
+                        String(o.value) === String(rawValue) && String(rawValue).trim() !== '');
+                      return sameValue.length === 1 ? sameValue[0] : null;
+                    })();
                   if (option) {
                     select.value = option.value;
                     dispatch(select);
@@ -3400,7 +3396,7 @@ internal sealed class MainForm : Form
                   continue;
                 }
 
-                const siteName = siteFieldName(name);
+                const siteName = name;
                 const el = form.querySelector('[name="' + CSS.escape(siteName) + '"]');
                 if (!el) {
                   if (String(value).trim()) invalid.push(siteName + ':FIELD_NOT_FOUND');
