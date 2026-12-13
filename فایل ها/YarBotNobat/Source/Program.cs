@@ -3663,13 +3663,8 @@ internal sealed class MainForm : Form
             return false;
         }
 
-        if (requireOperatorApproval)
-        {
-            DialogResult approval = MessageBox.Show(
-                "این مرحله دکمه رسمی Submit خود سامانه را فعال می‌کند. پس از آن باید CAPTCHA را شخصاً تکمیل کنید؛ سامانه خودش فرم را پس از تأیید معتبر ارسال می‌کند.\n\nآیا اطلاعات و فایل تذکره را بازبینی کرده‌اید و می‌خواهید پنجره تأیید امنیتی باز شود؟",
-                "تأیید اپراتور", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-            if (approval != DialogResult.Yes) return false;
-        }
+        // No extra operator confirmation dialog: this action is explicitly initiated
+        // by the user or queue workflow. CAPTCHA remains human-completed by the operator.
         const string script = """
             (() => {
               const form = document.querySelector('form.appointment-form');
@@ -3742,13 +3737,13 @@ internal sealed class MainForm : Form
                             if (active != null)
                             {
                                 active.Status = "در حال تکمیل";
-                                active.LastResult = "دکمه رسمی یک‌بار با تأیید اپراتور زده شد؛ منتظر تکمیل CAPTCHA انسانی هستیم.";
+                                active.LastResult = "دکمه رسمی یک‌بار فعال شد؛ منتظر تکمیل CAPTCHA توسط اپراتور هستیم.";
                                 SaveProfileObject(active);
                                 ReloadQueue(); ReloadProfiles();
                             }
                         }
                         browserStatus.Text = "پنجره CAPTCHA باز شد؛ منتظر تکمیل و تأیید انسانی هستیم.";
-                        LocalData.Log("تأیید امنیتی", "پنجره CAPTCHA پس از یک کلیک رسمی و تأیید اپراتور شناسایی شد.");
+                        LocalData.Log("تأیید امنیتی", "پنجره CAPTCHA پس از کلیک رسمی شناسایی شد.");
                         await RunScreenshotHelperForCaptchaAsync();
                         return true;
                     }
@@ -3761,13 +3756,13 @@ internal sealed class MainForm : Form
                         if (active != null)
                         {
                             active.Status = "در حال تکمیل";
-                            active.LastResult = "اقدام نهایی با تأیید کاربر آغاز شد؛ منتظر پاسخ سامانه هستیم.";
+                            active.LastResult = "اقدام رسمی آغاز شد؛ منتظر پاسخ سامانه هستیم.";
                             SaveProfileObject(active);
                             ReloadQueue(); ReloadProfiles();
                         }
                     }
                     browserStatus.Text = "پس از اقدام کاربر، پنجره CAPTCHA شناسایی نشد؛ نتیجه سامانه پایش می‌شود.";
-                    LocalData.Log("ارسال رسمی", "کاربر دکمه رسمی را تأیید و فعال کرد؛ CAPTCHA طی ۹ ثانیه ظاهر نشد و نتیجه سامانه پایش می‌شود.");
+                    LocalData.Log("ارسال رسمی", "دکمه رسمی فعال شد؛ CAPTCHA طی ۹ ثانیه ظاهر نشد و نتیجه سامانه پایش می‌شود.");
                     return true;
                 }
                 case "SUBMIT_CLICKED_NO_CAPTCHA":
@@ -3785,8 +3780,8 @@ internal sealed class MainForm : Form
                             ReloadQueue(); ReloadProfiles();
                         }
                     }
-                    browserStatus.Text = "CAPTCHA شناسایی نشد؛ نتیجه اقدام تأییدشده کاربر پایش می‌شود.";
-                    LocalData.Log("ارسال رسمی", "اقدام رسمی با تأیید کاربر انجام شد؛ CAPTCHA شناسایی نشد و نتیجه سامانه پایش می‌شود.");
+                    browserStatus.Text = "CAPTCHA شناسایی نشد؛ نتیجه اقدام رسمی پایش می‌شود.";
+                    LocalData.Log("ارسال رسمی", "اقدام رسمی انجام شد؛ CAPTCHA شناسایی نشد و نتیجه سامانه پایش می‌شود.");
                     return true;
                 case "CAPTCHA_PRESENT_PAUSE":
                     browserStatus.Text = "CAPTCHA در صفحه وجود دارد اما پنجره آن باز نشد؛ ادامه خودکار متوقف شد.";
