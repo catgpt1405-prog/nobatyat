@@ -1507,7 +1507,6 @@ internal sealed class MainForm : Form
     private readonly Label queueRuntimeLabel = new() { AutoSize = true, ForeColor = AppTheme.Green, Font = AppTheme.Small };
     private YarBotAppSettings appSettings = new();
     private bool screenshotHelperLaunchedForCurrentCaptcha;
-    private bool lastSubmitNeedsCaptcha;
     private bool queueProcessingBusy;
     private DateTime lastAvailabilityProbeUtc = DateTime.MinValue;
     private int unavailableCheckCount;
@@ -1911,8 +1910,10 @@ internal sealed class MainForm : Form
         AddGridColumn(applicantsGrid, "Status", "وضعیت", 12);
         AddGridColumn(applicantsGrid, "Note", "یادداشت", 18);
         AddGridColumn(applicantsGrid, "Error", "آخرین خطا / نتیجه", 22);
-        if (applicantsGrid.Columns["Note"] != null) applicantsGrid.Columns["Note"].DefaultCellStyle.WrapMode = DataGridViewTriState.True;
-        if (applicantsGrid.Columns["Error"] != null) applicantsGrid.Columns["Error"].DefaultCellStyle.WrapMode = DataGridViewTriState.True;
+        if (applicantsGrid.Columns["Note"] is DataGridViewColumn noteColumn)
+            noteColumn.DefaultCellStyle.WrapMode = DataGridViewTriState.True;
+        if (applicantsGrid.Columns["Error"] is DataGridViewColumn errorColumn)
+            errorColumn.DefaultCellStyle.WrapMode = DataGridViewTriState.True;
         applicantsGrid.CellDoubleClick -= ApplicantsGridCellDoubleClick;
         applicantsGrid.CellDoubleClick += ApplicantsGridCellDoubleClick;
         page.Controls.Add(applicantsGrid, 0, 1);
@@ -2020,10 +2021,12 @@ internal sealed class MainForm : Form
                 {
                     CoreWebView2Environment? environment = browser.CoreWebView2?.Environment;
                     await view.EnsureCoreWebView2Async(environment);
-                    view.CoreWebView2.Settings.AreDevToolsEnabled = false;
-                    view.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
                 }
-                view.CoreWebView2.Navigate(uri.AbsoluteUri);
+                CoreWebView2 core = view.CoreWebView2
+                    ?? throw new InvalidOperationException("موتور WebView2 پس از راه‌اندازی در دسترس نیست.");
+                core.Settings.AreDevToolsEnabled = false;
+                core.Settings.AreDefaultContextMenusEnabled = true;
+                core.Navigate(uri.AbsoluteUri);
             }
             catch (Exception ex)
             {
@@ -2488,7 +2491,8 @@ internal sealed class MainForm : Form
                 Note = ShortError(p.Note, 110)
             }).ToList();
         applicantsGrid.DataSource = new BindingList<ProfileGridRow>(rows);
-        if (applicantsGrid.Columns["Id"] != null) applicantsGrid.Columns["Id"].Visible = false;
+        if (applicantsGrid.Columns["Id"] is DataGridViewColumn applicantIdColumn)
+            applicantIdColumn.Visible = false;
         List<ApplicantProfile> allProfiles = LocalData.LoadProfiles();
         int waiting = allProfiles.Count(x => x.Status is "در صف" or "در انتظار" or "در انتظار ظرفیت" or "در حال تکمیل" or "آماده تأیید");
         int completed = allProfiles.Count(x => x.Status == "رسید ذخیره شد");
@@ -2500,8 +2504,9 @@ internal sealed class MainForm : Form
 
     private Guid? SelectedProfileId(DataGridView grid)
     {
-        if (grid.CurrentRow == null || grid.CurrentRow.Cells["Id"]?.Value == null) return null;
-        return Guid.TryParse(grid.CurrentRow.Cells["Id"].Value.ToString(), out Guid id) ? id : null;
+        DataGridViewRow? currentRow = grid.CurrentRow;
+        object? idValue = currentRow?.Cells["Id"]?.Value;
+        return Guid.TryParse(Convert.ToString(idValue), out Guid id) ? id : null;
     }
 
     private ApplicantProfile? GetSelectedProfile() => SelectedProfileId(applicantsGrid) is Guid id ? LocalData.LoadProfiles().FirstOrDefault(p => p.Id == id) : null;
@@ -2660,7 +2665,8 @@ internal sealed class MainForm : Form
             .OrderBy(p => p.Status == "آماده تأیید" ? 0 : p.Status == "در حال تکمیل" ? 1 : p.Status == "در صف" ? 2 : 3).ThenBy(p => p.CreatedAt)
             .Select(p => new ProfileGridRow { Id = p.Id.ToString(), Name = p.Get("name"), Surname = p.Get("surname"), Phone = p.Get("phone_number"), Place = p.Get("team") == "team3" ? "مشهد" : p.Get("team") == "team2" ? "زاهدان" : "—", Status = p.Status, Note = ShortError(p.Note, 110), Error = ShortError(string.IsNullOrWhiteSpace(p.LastError) ? p.LastResult : p.LastError, 120) }).ToList();
         queueGrid.DataSource = new BindingList<ProfileGridRow>(rows);
-        if (queueGrid.Columns["Id"] != null) queueGrid.Columns["Id"].Visible = false;
+        if (queueGrid.Columns["Id"] is DataGridViewColumn queueIdColumn)
+            queueIdColumn.Visible = false;
     }
 
     private void RecoverQueueStateAfterRestart()
@@ -3595,8 +3601,6 @@ internal sealed class MainForm : Form
                 "تأیید اپراتور", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
             if (approval != DialogResult.Yes) return false;
         }
-
-        lastSubmitNeedsCaptcha = false;
         const string script = """
             (() => {
               const form = document.querySelector('form.appointment-form');
@@ -3660,7 +3664,6 @@ internal sealed class MainForm : Form
 
                     if (captchaVisible)
                     {
-                        lastSubmitNeedsCaptcha = true;
                         screenshotHelperLaunchedForCurrentCaptcha = false;
                         submissionFlowOpenedUtc = DateTime.UtcNow;
                         browserStatus.Text = "پنجره CAPTCHA باز شد؛ اعلان در حال اجراست.";
@@ -3668,8 +3671,6 @@ internal sealed class MainForm : Form
                         await RunScreenshotHelperForCaptchaAsync();
                         return true;
                     }
-
-                    lastSubmitNeedsCaptcha = false;
                     screenshotHelperLaunchedForCurrentCaptcha = false;
                     submissionFlowOpenedUtc = DateTime.UtcNow;
                     if (activeApplicantId.HasValue)
@@ -3688,7 +3689,6 @@ internal sealed class MainForm : Form
                     return true;
                 }
                 case "SUBMIT_CLICKED_NO_CAPTCHA":
-                    lastSubmitNeedsCaptcha = false;
                     screenshotHelperLaunchedForCurrentCaptcha = false;
                     submissionFlowOpenedUtc = DateTime.UtcNow;
                     if (activeApplicantId.HasValue)
@@ -3706,7 +3706,6 @@ internal sealed class MainForm : Form
                     LocalData.Log("ارسال رسمی", "اقدام رسمی با تأیید کاربر انجام شد؛ CAPTCHA شناسایی نشد و نتیجه سامانه پایش می‌شود.");
                     return true;
                 case "CAPTCHA_PRESENT_PAUSE":
-                    lastSubmitNeedsCaptcha = true;
                     browserStatus.Text = "CAPTCHA در صفحه وجود دارد اما پنجره آن باز نشد؛ ادامه خودکار متوقف شد.";
                     LocalData.Log("تأیید امنیتی", "CAPTCHA شناسایی شد اما پنجره آن باز نشد؛ برای جلوگیری از دورزدن کنترل، پرونده متوقف شد.");
                     if (requireOperatorApproval) MessageBox.Show("CAPTCHA در صفحه شناسایی شد، اما پنجره تأیید باز نشد. صفحه را بررسی کنید.");
