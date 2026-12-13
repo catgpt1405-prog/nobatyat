@@ -1534,7 +1534,7 @@ internal sealed class MainForm : Form
     public MainForm(bool hidden)
     {
         startHidden = hidden;
-        Text = "یار بات نوبت | مدیریت هوشمند پرونده‌ها | نسخه ۲.۳.۹";
+        Text = "یار بات نوبت | مدیریت هوشمند پرونده‌ها | نسخه ۲.۴.۰";
         Width = 1400; Height = 900; MinimumSize = new Size(1040, 690);
         StartPosition = FormStartPosition.CenterScreen;
         RightToLeft = RightToLeft.Yes; RightToLeftLayout = true;
@@ -1635,7 +1635,7 @@ internal sealed class MainForm : Form
         var footer = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.Sidebar };
         footer.Controls.Add(new Label { Text = "سامانه هدف", ForeColor = AppTheme.SidebarMuted, Font = AppTheme.Small, AutoSize = true, Location = new Point(8, 6) });
         footer.Controls.Add(new Label { Text = "ivsf.gsia.gov.af", ForeColor = Color.White, Font = new Font("Segoe UI", 10, FontStyle.Bold), AutoSize = true, Location = new Point(8, 27) });
-        footer.Controls.Add(new Label { Text = "نسخه ۲.۳.۹", ForeColor = AppTheme.SidebarMuted, Font = new Font("Segoe UI", 8, FontStyle.Regular), AutoSize = true, Location = new Point(8, 49) });
+        footer.Controls.Add(new Label { Text = "نسخه ۲.۴.۰", ForeColor = AppTheme.SidebarMuted, Font = new Font("Segoe UI", 8, FontStyle.Regular), AutoSize = true, Location = new Point(8, 49) });
 
         var sections = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, BackColor = AppTheme.Sidebar };
         sections.RowStyles.Add(new RowStyle(SizeType.Absolute, 112));
