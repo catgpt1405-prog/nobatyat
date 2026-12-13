@@ -3091,8 +3091,8 @@ internal sealed class MainForm : Form
         if (IsCapacityFullText(pageText))
         {
             profile.Status = "در انتظار ظرفیت";
-            profile.LastError = ShortError(pageText);
-            profile.LastResult = "پاسخ نهایی سامانه پس از CAPTCHA: ظرفیت تکمیل است؛ همین پرونده در صف انتظار باقی می‌ماند.";
+            profile.LastError = "";
+            profile.LastResult = "پاسخ نهایی سامانه: تاریخ/ظرفیت نوبت پر است؛ همین پرونده در صف انتظار باقی می‌ماند.";
             SaveProfileObject(profile);
             submissionFlowOpenedUtc = DateTime.MinValue;
             submissionResultWaitStartedUtc = DateTime.MinValue;
@@ -3137,12 +3137,29 @@ internal sealed class MainForm : Form
 
     private static bool IsCapacityFullText(string? value)
     {
-        string text = (value ?? "").ToLowerInvariant();
+        // The portal may describe a full booking date rather than using the word
+        // "capacity" (for example: "تاریخ پر است به مشهد").
+        // Normalize Persian/Arabic spelling and whitespace before matching.
+        string text = (value ?? "")
+            .ToLowerInvariant()
+            .Replace('\u064A', '\u06CC') // Arabic Yeh -> Persian Yeh
+            .Replace('\u0643', '\u06A9') // Arabic Kaf -> Persian Kaf
+            .Replace('\u0623', '\u0627')
+            .Replace('\u0625', '\u0627')
+            .Replace('\u0622', '\u0627')
+            .Replace('\u200C', ' ')
+            .Replace('\u200F', ' ')
+            .Replace('\uFEFF', ' ');
+        text = string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
         string[] phrases =
         [
             "capacity is full", "capacity full", "fully booked", "no appointment available",
             "no appointments available", "no slots available", "all appointments are booked",
-            "ظرفیت تکمیل", "تکمیل ظرفیت", "ظرفیت پر", "نوبت موجود نیست", "نوبت تکمیل", "نوبت پر شده"
+            "date is full", "booking date is full", "no slots for this date",
+            "ظرفیت تکمیل", "تکمیل ظرفیت", "ظرفیت پر", "نوبت موجود نیست", "نوبت تکمیل", "نوبت پر شده",
+            "تاریخ پر است", "تاریخ مورد نظر پر است", "تاریخ انتخابی پر است",
+            "تاریخ نوبت پر است", "این تاریخ پر است", "وقت پر است", "تمام نوبت ها پر شده"
         ];
         return phrases.Any(phrase => text.Contains(phrase, StringComparison.OrdinalIgnoreCase));
     }
@@ -3171,8 +3188,8 @@ internal sealed class MainForm : Form
         if (IsCapacityFullText(pageText))
         {
             profile.Status = "در انتظار ظرفیت";
-            profile.LastError = ShortError(pageText);
-            profile.LastResult = "ظرفیت تکمیل است؛ همان پرونده در چرخه بررسی باقی می‌ماند.";
+            profile.LastError = "";
+            profile.LastResult = "تاریخ/ظرفیت نوبت پر است؛ همان پرونده در صف انتظار باقی می‌ماند.";
             SaveProfileObject(profile);
             SetActiveApplicant(profile.Id);
             submissionFlowOpenedUtc = DateTime.MinValue;
