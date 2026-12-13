@@ -3207,7 +3207,7 @@ internal sealed class MainForm : Form
         string textJson = await browser.CoreWebView2.ExecuteScriptAsync("document.body ? document.body.innerText : ''");
         string pageText = JsonSerializer.Deserialize<string>(textJson) ?? "";
         ApplicantProfile? profile = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == activeApplicantId.Value);
-        if (profile == null) { SetActiveApplicant(null); submissionFlowOpenedUtc = DateTime.MinValue; return; }
+        if (profile == null) { SetActiveApplicant(null); submissionFlowOpenedUtc = DateTime.MinValue; submissionResultWaitStartedUtc = DateTime.MinValue; return; }
 
         if (IsCapacityFullText(pageText))
         {
@@ -3217,6 +3217,7 @@ internal sealed class MainForm : Form
             SaveProfileObject(profile);
             SetActiveApplicant(profile.Id);
             submissionFlowOpenedUtc = DateTime.MinValue;
+            submissionResultWaitStartedUtc = DateTime.MinValue;
             unavailableCheckCount = 0;
             lastAvailabilityProbeUtc = DateTime.UtcNow;
             LocalData.Log("ظرفیت تکمیل", $"ثبت پرونده {profile.Get("name")} به علت پیام ظرفیت انجام نشد؛ پرونده حفظ و پایش کنترل‌شده ادامه می‌یابد.");
@@ -3238,6 +3239,7 @@ internal sealed class MainForm : Form
         SaveProfileObject(profile);
         SetActiveApplicant(null);
         submissionFlowOpenedUtc = DateTime.MinValue;
+        submissionResultWaitStartedUtc = DateTime.MinValue;
         LocalData.Log("خطای ثبت", $"نتیجه پرونده {profile.Get("name")} رسید موفق نبود؛ شرح پاسخ ذخیره شد و پرونده بعدی در صف بررسی می‌شود.");
         ShowBalloon("ثبت این پرونده تأیید نشد", "علت در پرونده ذخیره شد؛ صف به پرونده بعدی می‌رود.");
         ReloadQueue(); ReloadProfiles();
@@ -3641,6 +3643,7 @@ internal sealed class MainForm : Form
         SaveProfileObject(profile);
         SetActiveApplicant(null);
         submissionFlowOpenedUtc = DateTime.MinValue;
+        submissionResultWaitStartedUtc = DateTime.MinValue;
         LocalData.Log("اعتبارسنجی پرونده", $"پرونده با شناسه {profile.Id} به علت نقص اطلاعات فرم به بررسی دستی منتقل شد.");
         ReloadQueue();
         ReloadProfiles();
@@ -3914,6 +3917,7 @@ internal sealed class MainForm : Form
                 }
                 SetActiveApplicant(null);
                 submissionFlowOpenedUtc = DateTime.MinValue;
+                submissionResultWaitStartedUtc = DateTime.MinValue;
                 ReloadQueue(); ReloadProfiles();
             }
             else if (appSettings.AutoQueueEnabled && activeApplicantId.HasValue)
@@ -4013,6 +4017,7 @@ internal sealed class MainForm : Form
                 SetActiveApplicant(null);
             }
             submissionFlowOpenedUtc = DateTime.MinValue;
+            submissionResultWaitStartedUtc = DateTime.MinValue;
             lastAvailabilityProbeUtc = DateTime.MinValue;
             unavailableCheckCount = 0;
             LocalData.Log("رسید", "رسید از مسیر رسمی ذخیره شد: " + folder);
