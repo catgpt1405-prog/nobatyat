@@ -2924,31 +2924,11 @@ internal sealed class MainForm : Form
                 return;
             lastAvailabilityProbeUtc = DateTime.UtcNow;
 
+            // Before submission, only confirm that the form controls are ready.
+            // Capacity is classified exclusively from the portal response after the
+            // operator completes CAPTCHA; the pre-submit page text is not authoritative.
             const string probeScript = """
                 (() => {
-                  const text = (document.body?.innerText || '').replace(/\s+/g, ' ').toLowerCase();
-                  const capacityPatterns = [
-                    /capacity.{0,35}(full|complete|closed)/i,
-                    /(full|complete|closed).{0,35}capacity/i,
-                    /fully booked/i,
-                    /no appointments? available/i,
-                    /no (appointment )?slots? available/i,
-                    /all appointments? (are )?booked/i,
-                    /no availability/i,
-                    /appointments? (are )?currently unavailable/i,
-                    /not accepting appointments/i,
-                    /booking (is )?closed/i,
-                    /registration (is )?closed/i,
-                    /all slots? (are )?booked/i,
-                    /ظرفیت.{0,32}(تکمیل|پر)/,
-                    /تکمیل.{0,32}ظرفیت/,
-                    /ظرفیت پذیرش.{0,24}(تکمیل|پر)/,
-                    /نوبت.{0,32}(موجود نیست|تکمیل|پر شده|نداریم)/,
-                    /(موجود نیست|تکمیل|پر شده|نداریم).{0,32}نوبت/,
-                    /نوبت.?دهی.{0,24}(بسته|غیرفعال)/,
-                    /در حال حاضر.{0,24}(نوبت|ظرفیت).{0,24}(نیست|ندارد|تکمیل)/
-                  ];
-                  const full = capacityPatterns.some(p => p.test(text));
                   const form = document.querySelector('form.appointment-form');
                   const submit = form?.querySelector('#submitAppointment');
                   const visible = el => {
@@ -2959,46 +2939,25 @@ internal sealed class MainForm : Form
                            Number(style.opacity || 1) > 0 && rect.width > 0 && rect.height > 0;
                   };
                   const ready = visible(form) && visible(submit);
-                  return { full, ready, title: document.title || '', url: location.href };
+                  return { ready, title: document.title || '', url: location.href };
                 })()
                 """;
 
             string rawProbe = await browser.CoreWebView2.ExecuteScriptAsync(probeScript);
             using JsonDocument probe = JsonDocument.Parse(rawProbe);
-            bool capacityFull = probe.RootElement.TryGetProperty("full", out JsonElement fullElement) && fullElement.GetBoolean();
             bool formReady = probe.RootElement.TryGetProperty("ready", out JsonElement readyElement) && readyElement.GetBoolean();
 
-            if (capacityFull || !formReady)
+            if (!formReady)
             {
                 unavailableCheckCount++;
-                string currentAvailabilityState = capacityFull ? "ظرفیت تکمیل" : "فرم هنوز آماده نیست";
+                const string currentAvailabilityState = "فرم هنوز آماده نیست";
                 bool availabilityStateChanged = !string.Equals(lastAvailabilityLogState, currentAvailabilityState, StringComparison.Ordinal);
                 bool summaryLogDue = DateTime.UtcNow - lastAvailabilitySummaryLogUtc >= TimeSpan.FromSeconds(30);
-                if (capacityFull)
-                {
-                    if (activeWaitingCapacity == null)
-                    {
-                        next.Status = "در انتظار ظرفیت";
-                        next.LastError = "سامانه پیام تکمیل ظرفیت یا نبود نوبت نمایش داد؛ هنوز درخواست ثبت ارسال نشده است.";
-                        next.LastResult = "در انتظار بازشدن ظرفیت";
-                        next.LastAttemptAt = DateTime.Now.ToString("O");
-                        SaveProfileObject(next);
-                        SetActiveApplicant(next.Id);
-                        activeWaitingCapacity = next;
-                    }
-                    queueRuntimeLabel.Text = $"● ظرفیت تکمیل است؛ بررسی هر ۳۰ ثانیه ({unavailableCheckCount}/{RefreshAfterAvailabilityChecks})";
-                }
-                else
-                {
-                    queueRuntimeLabel.Text = $"● فرم هنوز آماده نیست؛ بررسی هر ۳۰ ثانیه ({unavailableCheckCount}/{RefreshAfterAvailabilityChecks})";
-                }
+                queueRuntimeLabel.Text = $"● فرم هنوز آماده نیست؛ بررسی هر ۳۰ ثانیه ({unavailableCheckCount}/{RefreshAfterAvailabilityChecks})";
 
                 if (availabilityStateChanged || summaryLogDue)
                 {
-                    string detail = capacityFull
-                        ? $"پیام تکمیل ظرفیت شناسایی شد؛ پرونده {next.Get("name")} حفظ شده است. بررسی شماره {unavailableCheckCount}."
-                        : $"فرم رسمی هنوز آماده نیست؛ بررسی شماره {unavailableCheckCount}.";
-                    LocalData.Log(capacityFull ? "پایش ظرفیت" : "پایش سامانه", detail);
+                    LocalData.Log("پایش سامانه", $"فرم رسمی هنوز آماده نیست؛ بررسی شماره {unavailableCheckCount}.");
                     lastAvailabilityLogState = currentAvailabilityState;
                     lastAvailabilitySummaryLogUtc = DateTime.UtcNow;
                 }
@@ -3137,9 +3096,9 @@ internal sealed class MainForm : Form
             SaveProfileObject(profile);
             submissionFlowOpenedUtc = DateTime.MinValue;
             submissionResultWaitStartedUtc = DateTime.MinValue;
-            lastAvailabilityProbeUtc = DateTime.UtcNow - TimeSpan.FromSeconds(AvailabilityProbeIntervalSeconds);
+            lastAvailabilityProbeUtc = DateTime.UtcNow;
             unavailableCheckCount = 0;
-            if (!IsAppointmentFormUrl(url)) browser.CoreWebView2.Navigate(OfficialUrl);
+            browser.CoreWebView2.Navigate(OfficialUrl);
             LocalData.Log("ظرفیت تکمیل", $"پس از تأیید CAPTCHA، پیام ظرفیت برای پرونده {profile.Get("name")} دریافت شد؛ همان پرونده حفظ شد.");
             ReloadQueue(); ReloadProfiles();
             return;
@@ -3220,9 +3179,9 @@ internal sealed class MainForm : Form
             submissionResultWaitStartedUtc = DateTime.MinValue;
             unavailableCheckCount = 0;
             lastAvailabilityProbeUtc = DateTime.UtcNow;
-            LocalData.Log("ظرفیت تکمیل", $"ثبت پرونده {profile.Get("name")} به علت پیام ظرفیت انجام نشد؛ پرونده حفظ و پایش کنترل‌شده ادامه می‌یابد.");
-            ShowBalloon("ظرفیت نوبت تکمیل است", "همین پرونده در صف انتظار ظرفیت باقی ماند.");
-            if (!IsAppointmentFormUrl(currentUrl)) browser.CoreWebView2.Navigate(OfficialUrl);
+            LocalData.Log("ظرفیت تکمیل", $"ثبت پرونده {profile.Get("name")} به علت پیام ظرفیت انجام نشد؛ پرونده حفظ و پس از فاصله کنترل‌شده دوباره آماده می‌شود.");
+            ShowBalloon("ظرفیت نوبت تکمیل است", "همین پرونده حفظ شد؛ پس از ۳۰ ثانیه چرخه با تأیید اپراتور دوباره آغاز می‌شود.");
+            browser.CoreWebView2.Navigate(OfficialUrl);
             ReloadQueue(); ReloadProfiles();
             return;
         }
