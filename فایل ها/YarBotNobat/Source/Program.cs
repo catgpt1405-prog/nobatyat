@@ -3375,7 +3375,14 @@ internal sealed class MainForm : Form
                     continue;
                   }
                   const rawValue = values[fieldName] ?? values[siteName] ?? '';
-                  const wanted = normalizeOptionText(value);
+                  // Older applicant records may contain the shorter label used by v2.4.0.
+                  // Resolve that known legacy label to the exact label present in the portal.
+                  const legacyLabelAliases = {
+                    team2_detail: { 'پاسپورت خانوار': 'پاسپورت خانوار (دارای نوبت کفالت)' },
+                    team3_detail: { 'پاسپورت خانوار': 'پاسپورت خانوار (دارای نوبت کفالت)' }
+                  };
+                  const legacyLabel = legacyLabelAliases[fieldName]?.[String(value).trim()];
+                  const wanted = normalizeOptionText(legacyLabel || value);
                   const options = Array.from(select.options);
                   // Labels are authoritative when option values are duplicated (e.g. all
                   // document types on the portal use value="foreign").
