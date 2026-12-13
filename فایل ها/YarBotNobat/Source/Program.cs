@@ -1431,6 +1431,8 @@ internal sealed class MainForm : Form
     private const uint EsContinuous = 0x80000000;
     private const uint EsSystemRequired = 0x00000001;
     private const int AvailabilityProbeIntervalSeconds = 30;
+    private const int SubmissionResultProbeIntervalSeconds = 2;
+    private const int SubmissionResultTimeoutSeconds = 90;
     private const int RefreshAfterAvailabilityChecks = 10;
     private const byte VkLWin = 0x5B;
     private const byte VkR = 0x52;
@@ -1513,11 +1515,12 @@ internal sealed class MainForm : Form
     private string lastAvailabilityLogState = "";
     private DateTime lastAvailabilitySummaryLogUtc = DateTime.MinValue;
     private DateTime submissionFlowOpenedUtc = DateTime.MinValue;
+    private DateTime submissionResultWaitStartedUtc = DateTime.MinValue;
     private DateTime lastPowerRequestUtc = DateTime.MinValue;
     private readonly NotifyIcon tray = new() { Icon = SystemIcons.Application, Text = "یار بات نوبت", Visible = true };
     private readonly System.Windows.Forms.Timer routeTimer = new() { Interval = 5000 };
     private readonly System.Windows.Forms.Timer clockTimer = new() { Interval = 1000 };
-    private readonly System.Windows.Forms.Timer queueTimer = new() { Interval = 5000 };
+    private readonly System.Windows.Forms.Timer queueTimer = new() { Interval = 2000 };
     private bool webReady;
     private bool isSavingReceipt;
     private bool receiptSavedForCurrentPage;
@@ -2850,7 +2853,7 @@ internal sealed class MainForm : Form
                 }
                 else if (active.Status == "در حال تکمیل" && submissionFlowOpenedUtc != DateTime.MinValue)
                 {
-                    if (DateTime.UtcNow - submissionFlowOpenedUtc < TimeSpan.FromSeconds(30)) return;
+                    if (DateTime.UtcNow - submissionFlowOpenedUtc < TimeSpan.FromSeconds(SubmissionResultProbeIntervalSeconds)) return;
                     await InspectPendingSubmissionAsync(active);
                     return;
                 }
@@ -3078,6 +3081,51 @@ internal sealed class MainForm : Form
             return;
         }
 
+        // Do not interpret the CAPTCHA dialog itself as a failed submission.
+        // The operator must complete the challenge; the portal performs the actual POST.
+        const string captchaStateScript = """
+            (() => {
+              const visible = el => !!el
+                && getComputedStyle(el).display !== 'none'
+                && getComputedStyle(el).visibility !== 'hidden'
+                && el.getBoundingClientRect().width > 0
+                && el.getBoundingClientRect().height > 0;
+              const modal = document.getElementById('captchaModal');
+              if (visible(modal)) return true;
+              const widget = document.querySelector('.g-recaptcha, iframe[src*="recaptcha"]');
+              const response = document.querySelector('#g-recaptcha-response');
+              return visible(widget) && !(response?.value || '').trim();
+            })()
+            """;
+        string captchaRaw = await browser.CoreWebView2.ExecuteScriptAsync(captchaStateScript);
+        bool captchaVisible = bool.TryParse(captchaRaw, out bool captchaPending) && captchaPending;
+        if (captchaVisible)
+        {
+            const string waitingMessage = "منتظر تکمیل و تأیید CAPTCHA توسط اپراتور هستیم؛ هیچ ارسال مجددی انجام نمی‌شود.";
+            if (!string.Equals(profile.LastResult, waitingMessage, StringComparison.Ordinal))
+            {
+                profile.LastResult = waitingMessage;
+                SaveProfileObject(profile);
+                ReloadQueue();
+            }
+            queueRuntimeLabel.Text = "● منتظر تأیید انسانی CAPTCHA؛ ارسال مجدد متوقف است";
+            return;
+        }
+
+        // Start the response window only after the CAPTCHA dialog has closed. This
+        // avoids timing out while the operator is still solving the challenge.
+        if (submissionResultWaitStartedUtc == DateTime.MinValue)
+        {
+            submissionResultWaitStartedUtc = DateTime.UtcNow;
+            profile.LastResult = "CAPTCHA بسته شد؛ در انتظار پاسخ نهایی سامانه هستیم.";
+            SaveProfileObject(profile);
+            ReloadQueue();
+            return;
+        }
+
+        if (DateTime.UtcNow - submissionResultWaitStartedUtc < TimeSpan.FromSeconds(SubmissionResultProbeIntervalSeconds))
+            return;
+
         string textJson = await browser.CoreWebView2.ExecuteScriptAsync("document.body ? document.body.innerText : ''");
         string pageText = JsonSerializer.Deserialize<string>(textJson) ?? "";
 
@@ -3085,30 +3133,40 @@ internal sealed class MainForm : Form
         {
             profile.Status = "در انتظار ظرفیت";
             profile.LastError = ShortError(pageText);
-            profile.LastResult = "پاسخ سامانه: ظرفیت تکمیل است؛ همین پرونده در صف انتظار ظرفیت باقی می‌ماند.";
+            profile.LastResult = "پاسخ نهایی سامانه پس از CAPTCHA: ظرفیت تکمیل است؛ همین پرونده در صف انتظار باقی می‌ماند.";
             SaveProfileObject(profile);
             submissionFlowOpenedUtc = DateTime.MinValue;
+            submissionResultWaitStartedUtc = DateTime.MinValue;
             lastAvailabilityProbeUtc = DateTime.UtcNow - TimeSpan.FromSeconds(AvailabilityProbeIntervalSeconds);
             unavailableCheckCount = 0;
             if (!IsAppointmentFormUrl(url)) browser.CoreWebView2.Navigate(OfficialUrl);
-            LocalData.Log("ظرفیت تکمیل", $"پس از کلیک رسمی، پیام ظرفیت برای پرونده {profile.Get("name")} دریافت شد؛ همان پرونده حفظ شد.");
+            LocalData.Log("ظرفیت تکمیل", $"پس از تأیید CAPTCHA، پیام ظرفیت برای پرونده {profile.Get("name")} دریافت شد؛ همان پرونده حفظ شد.");
             ReloadQueue(); ReloadProfiles();
             return;
         }
 
+        // A successful submission is confirmed only by the portal's official receipt
+        // route, which is archived by CheckReceiptRouteAsync/SaveReceiptAsync.
+        if (DateTime.UtcNow - submissionResultWaitStartedUtc < TimeSpan.FromSeconds(SubmissionResultTimeoutSeconds))
+        {
+            queueRuntimeLabel.Text = "● CAPTCHA تأیید شد؛ در انتظار پاسخ نهایی سامانه...";
+            return;
+        }
+
         string detail = string.IsNullOrWhiteSpace(pageText)
-            ? "پس از کلیک دکمه رسمی، طی ۳۰ ثانیه نه رسید دریافت شد و نه پیام قابل تشخیص."
+            ? "پس از تأیید CAPTCHA، طی مهلت بررسی نه رسید دریافت شد و نه پیام ظرفیت قابل تشخیص."
             : ShortError(pageText);
         profile.Status = "نیازمند بررسی";
         profile.LastError = ShortError($"آدرس جاری: {url} | پاسخ صفحه: {detail}");
         profile.LastResult = LooksLikeSubmissionError(pageText)
-            ? "سامانه خطا برگرداند؛ پرونده ثبت نشد و به بررسی منتقل شد."
+            ? "سامانه خطا برگرداند؛ پرونده برای جلوگیری از ارسال تکراری به بررسی منتقل شد."
             : "نتیجه ارسال مبهم است؛ برای جلوگیری از ثبت تکراری، پرونده به بررسی منتقل شد.";
         SaveProfileObject(profile);
         SetActiveApplicant(null);
         submissionFlowOpenedUtc = DateTime.MinValue;
-        LocalData.Log("پایش نتیجه", $"نتیجه قطعی برای پرونده {profile.Get("name")} طی ۳۰ ثانیه دریافت نشد؛ جزئیات ذخیره و پرونده از صف فعال خارج شد.");
-        ShowBalloon("نتیجه پرونده مشخص نشد", "شرح پاسخ در پرونده ذخیره شد؛ پرونده بعدی بررسی می‌شود.");
+        submissionResultWaitStartedUtc = DateTime.MinValue;
+        LocalData.Log("پایش نتیجه", $"پس از CAPTCHA، نتیجه قطعی برای پرونده {profile.Get("name")} دریافت نشد؛ جزئیات ذخیره و پرونده از صف فعال خارج شد.");
+        ShowBalloon("نتیجه پرونده مشخص نشد", "شرح پاسخ ذخیره شد؛ برای جلوگیری از ثبت تکراری، پرونده بعدی خودکار ارسال نمی‌شود.");
         ReloadQueue(); ReloadProfiles();
     }
 
@@ -3501,10 +3559,14 @@ internal sealed class MainForm : Form
                 MessageBox.Show(message, "نتیجه تکمیل فرم", MessageBoxButtons.OK,
                     profileReady ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
             else
+            {
                 ShowBalloon(profileReady ? "پرونده آماده بازبینی است" : "پرونده نیازمند بررسی است",
                     profileReady
-                        ? "صف خودکار فقط اطلاعات را آماده کرده است؛ برای تأیید امنیتی و ارسال نهایی اقدام کنید."
+                        ? "اطلاعات آماده شد؛ برای کلیک یک‌باره Submit تأیید اپراتور لازم است. CAPTCHA را شخصاً تکمیل کنید."
                         : "علت نقص یا خطا در پرونده ذخیره شد.");
+                if (profileReady)
+                    await OpenCaptchaForCurrentFormAsync(requireOperatorApproval: true);
+            }
         }
         catch (Exception ex)
         {
@@ -3666,13 +3728,26 @@ internal sealed class MainForm : Form
                     {
                         screenshotHelperLaunchedForCurrentCaptcha = false;
                         submissionFlowOpenedUtc = DateTime.UtcNow;
-                        browserStatus.Text = "پنجره CAPTCHA باز شد؛ اعلان در حال اجراست.";
-                        LocalData.Log("تأیید امنیتی", "پنجره CAPTCHA پس از کلیک رسمی شناسایی شد.");
+                        submissionResultWaitStartedUtc = DateTime.MinValue;
+                        if (activeApplicantId.HasValue)
+                        {
+                            ApplicantProfile? active = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == activeApplicantId.Value);
+                            if (active != null)
+                            {
+                                active.Status = "در حال تکمیل";
+                                active.LastResult = "دکمه رسمی یک‌بار با تأیید اپراتور زده شد؛ منتظر تکمیل CAPTCHA انسانی هستیم.";
+                                SaveProfileObject(active);
+                                ReloadQueue(); ReloadProfiles();
+                            }
+                        }
+                        browserStatus.Text = "پنجره CAPTCHA باز شد؛ منتظر تکمیل و تأیید انسانی هستیم.";
+                        LocalData.Log("تأیید امنیتی", "پنجره CAPTCHA پس از یک کلیک رسمی و تأیید اپراتور شناسایی شد.");
                         await RunScreenshotHelperForCaptchaAsync();
                         return true;
                     }
                     screenshotHelperLaunchedForCurrentCaptcha = false;
                     submissionFlowOpenedUtc = DateTime.UtcNow;
+                    submissionResultWaitStartedUtc = DateTime.UtcNow;
                     if (activeApplicantId.HasValue)
                     {
                         ApplicantProfile? active = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == activeApplicantId.Value);
@@ -3691,6 +3766,7 @@ internal sealed class MainForm : Form
                 case "SUBMIT_CLICKED_NO_CAPTCHA":
                     screenshotHelperLaunchedForCurrentCaptcha = false;
                     submissionFlowOpenedUtc = DateTime.UtcNow;
+                    submissionResultWaitStartedUtc = DateTime.UtcNow;
                     if (activeApplicantId.HasValue)
                     {
                         ApplicantProfile? active = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == activeApplicantId.Value);
