@@ -3307,7 +3307,16 @@ internal sealed class MainForm : Form
             values["last_return_date_to_afghanistan"] = returnDate;
 
         string json = JsonSerializer.Serialize(values);
-        string fieldNamesJson = JsonSerializer.Serialize(FormSchema.Fields.Select(x => x.Name).ToArray());
+        string fieldNamesJson = JsonSerializer.Serialize(FormSchema.Fields
+            .Select(x => x.Name switch
+            {
+                "team2_detail" => "team2",
+                "team3_detail" => "team3",
+                _ => x.Name
+            })
+            .Concat(["team2", "team3"])
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray());
         string script = """
             (function(values, fieldNames) {
               const form = document.querySelector('form.appointment-form');
@@ -3352,28 +3361,49 @@ internal sealed class MainForm : Form
                 if (typeof window.showSubOptions === 'function') window.showSubOptions();
               }
 
+              const siteFieldName = name => ({
+                team2_detail: 'team2',
+                team3_detail: 'team3'
+              })[name] || name;
+              const normalizeOptionText = value => String(value ?? '')
+                .normalize('NFKC')
+                .replace(/[\\u064A\\u0649]/g, 'ی')
+                .replace(/\\u0643/g, 'ک')
+                .replace(/[\\u200c\\u200f\\ufeff]/g, '')
+                .replace(/\\s+/g, ' ')
+                .trim()
+                .toLocaleLowerCase();
+
               for (const [name, value] of Object.entries(values)) {
                 if (name.startsWith('__label:')) {
                   const fieldName = name.substring(8);
-                  const select = form.elements.namedItem(fieldName);
+                  const siteName = siteFieldName(fieldName);
+                  const select = form.elements.namedItem(siteName);
                   if (!select || !select.options) {
-                    invalid.push(fieldName + ':SELECT_NOT_FOUND');
+                    invalid.push(siteName + ':SELECT_NOT_FOUND');
                     continue;
                   }
-                  const wanted = String(value).replace(/\s+/g, ' ').trim();
-                  const option = Array.from(select.options).find(o => o.textContent.replace(/\s+/g, ' ').trim() === wanted);
+                  const rawValue = values[fieldName] ?? values[siteName] ?? '';
+                  const wanted = normalizeOptionText(value);
+                  const options = Array.from(select.options);
+                  const option = options.find(o => String(o.value) === String(rawValue) && String(rawValue).trim() !== '')
+                    || options.find(o => normalizeOptionText(o.textContent) === wanted)
+                    || options.find(o => normalizeOptionText(o.label) === wanted);
                   if (option) {
-                    select.selectedIndex = option.index;
+                    select.value = option.value;
                     dispatch(select);
+                    if (select.value !== String(option.value))
+                      invalid.push(siteName + ':OPTION_SELECTION_FAILED');
                   } else {
-                    invalid.push(fieldName + ':LABEL_OPTION_NOT_FOUND');
+                    invalid.push(siteName + ':OPTION_NOT_FOUND');
                   }
                   continue;
                 }
 
-                const el = form.querySelector('[name="' + CSS.escape(name) + '"]');
+                const siteName = siteFieldName(name);
+                const el = form.querySelector('[name="' + CSS.escape(siteName) + '"]');
                 if (!el) {
-                  if (String(value).trim()) invalid.push(name + ':FIELD_NOT_FOUND');
+                  if (String(value).trim()) invalid.push(siteName + ':FIELD_NOT_FOUND');
                   continue;
                 }
                 if (el.type === 'file' || el.type === 'hidden') continue;
@@ -3387,11 +3417,22 @@ internal sealed class MainForm : Form
                 }
                 el.value = String(value);
                 if (el.tagName === 'SELECT' && el.value !== String(value)) {
-                  invalid.push(name + ':OPTION_VALUE_NOT_FOUND');
-                  continue;
+                  const normalizedValue = normalizeOptionText(value);
+                  const matchedOption = Array.from(el.options).find(option =>
+                    normalizeOptionText(option.value) === normalizedValue ||
+                    normalizeOptionText(option.textContent) === normalizedValue ||
+                    normalizeOptionText(option.label) === normalizedValue);
+                  if (matchedOption) {
+                    el.value = matchedOption.value;
+                    dispatch(el);
+                  }
+                  if (el.value !== String(value) && (!matchedOption || el.value !== String(matchedOption.value))) {
+                    invalid.push(siteName + ':OPTION_VALUE_NOT_FOUND');
+                    continue;
+                  }
                 }
                 dispatch(el);
-                if (name === 'team' && typeof window.showSubOptions === 'function')
+                if (['team', 'team2_detail', 'team3_detail', 'team2', 'team3'].includes(name) && typeof window.showSubOptions === 'function')
                   window.showSubOptions();
                 count++;
               }
