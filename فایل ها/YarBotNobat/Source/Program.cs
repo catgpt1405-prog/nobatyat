@@ -3369,7 +3369,7 @@ internal sealed class MainForm : Form
                 .normalize('NFKC')
                 .replace(/[\u064A\u0649]/g, 'ی')
                 .replace(/\u0643/g, 'ک')
-                .replace(/[\u200c\\u200f\\ufeff]/g, '')
+                .replace(/[\u200c\u200f\ufeff]/g, '')
                 .replace(/\s+/g, ' ')
                 .trim()
                 .toLocaleLowerCase();
