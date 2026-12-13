@@ -3367,10 +3367,10 @@ internal sealed class MainForm : Form
               })[name] || name;
               const normalizeOptionText = value => String(value ?? '')
                 .normalize('NFKC')
-                .replace(/[\\u064A\\u0649]/g, 'ی')
-                .replace(/\\u0643/g, 'ک')
-                .replace(/[\\u200c\\u200f\\ufeff]/g, '')
-                .replace(/\\s+/g, ' ')
+                .replace(/[\u064A\u0649]/g, 'ی')
+                .replace(/\u0643/g, 'ک')
+                .replace(/[\u200c\\u200f\\ufeff]/g, '')
+                .replace(/\s+/g, ' ')
                 .trim()
                 .toLocaleLowerCase();
 
