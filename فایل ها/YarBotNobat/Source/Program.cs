@@ -1488,6 +1488,7 @@ internal sealed class MainForm : Form
     private readonly DataGridView receiptsGrid = CreateGrid();
     private readonly DataGridView logsGrid = CreateGrid();
     private readonly WebView2 browser = new() { Dock = DockStyle.Fill };
+    private readonly List<WebView2> auxiliaryBrowsers = [];
     private readonly Panel pageHost = new() { Dock = DockStyle.Fill, BackColor = AppTheme.Background };
     private readonly Dictionary<string, Control> pageCache = new(StringComparer.OrdinalIgnoreCase);
     private Label dashboardBrowserStatus = new() { AutoSize = true, Font = new Font("Segoe UI", 10, FontStyle.Bold), ForeColor = AppTheme.Amber };
@@ -1982,8 +1983,59 @@ internal sealed class MainForm : Form
         UpdateAutoQueueToggleButton();
         UpdateQueueRuntimeStatus();
         page.Controls.Add(toolbar, 0, 0);
-        browser.Margin = new Padding(0); page.Controls.Add(browser, 0, 1);
+
+        var views = new TabControl { Dock = DockStyle.Fill, RightToLeft = RightToLeft.Yes, RightToLeftLayout = true };
+        var primaryTab = new TabPage("نمای اصلی (کنترل صف)") { BackColor = AppTheme.Surface };
+        browser.Margin = new Padding(0);
+        primaryTab.Controls.Add(browser);
+        views.TabPages.Add(primaryTab);
+        views.TabPages.Add(CreateAuxiliaryBrowserTab("نمای دوم", 0));
+        views.TabPages.Add(CreateAuxiliaryBrowserTab("نمای سوم", 1));
+        page.Controls.Add(views, 0, 1);
         return page;
+    }
+
+    private TabPage CreateAuxiliaryBrowserTab(string title, int index)
+    {
+        var tab = new TabPage(title) { BackColor = AppTheme.Surface };
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, BackColor = AppTheme.Surface };
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var addressBar = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Padding = new Padding(4) };
+        var address = new TextBox { Width = 560, Height = 28, Font = AppTheme.Body, RightToLeft = RightToLeft.No, PlaceholderText = "نشانی https:// یا http:// برای مشاهده دستی" };
+        var view = new WebView2 { Dock = DockStyle.Fill, Margin = new Padding(0) };
+        auxiliaryBrowsers.Add(view);
+        var open = MakeButton("بازکردن در این نما", true, 145, async (_, _) =>
+        {
+            string target = address.Text.Trim();
+            if (!Uri.TryCreate(target, UriKind.Absolute, out Uri? uri) ||
+                (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+            {
+                MessageBox.Show("فقط نشانی کامل HTTP یا HTTPS مجاز است.", "نشانی نامعتبر", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            try
+            {
+                if (view.CoreWebView2 == null)
+                {
+                    CoreWebView2Environment? environment = browser.CoreWebView2?.Environment;
+                    await view.EnsureCoreWebView2Async(environment);
+                    view.CoreWebView2.Settings.AreDevToolsEnabled = false;
+                    view.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
+                }
+                view.CoreWebView2.Navigate(uri.AbsoluteUri);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("بازکردن صفحه در نمای کمکی ناموفق بود:\n" + ex.Message, "خطای مرورگر", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        });
+        addressBar.Controls.Add(address);
+        addressBar.Controls.Add(open);
+        layout.Controls.Add(addressBar, 0, 0);
+        layout.Controls.Add(view, 0, 1);
+        tab.Controls.Add(layout);
+        return tab;
     }
 
     private Control BuildReceiptsPage()
