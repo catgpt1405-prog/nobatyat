@@ -764,7 +764,6 @@ internal static class ExcelApplicantService
             char c = raw switch
             {
                 '\u064A' or '\u0649' => 'ی',
-                .replace(/[آأإٱ]/g, 'ا')
                 '\u0643' => 'ک',
                 '\u0629' => 'ه',
                 '\u06C0' => 'ه',
@@ -3359,6 +3358,7 @@ internal sealed class MainForm : Form
               const normalizeOptionText = value => String(value ?? '')
                 .normalize('NFKC')
                 .replace(/[\u064A\u0649]/g, 'ی')
+                .replace(/[آأإٱ]/g, 'ا')
                 .replace(/\u0643/g, 'ک')
                 .replace(/[\u200c\u200f\ufeff]/g, '')
                 .replace(/\s+/g, ' ')
