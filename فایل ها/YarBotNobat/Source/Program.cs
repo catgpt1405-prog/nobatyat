@@ -5,6 +5,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Globalization;
+using System.Media;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -1525,6 +1526,7 @@ internal sealed class MainForm : Form
     private readonly System.Windows.Forms.Timer clockTimer = new() { Interval = 1000 };
     private readonly System.Windows.Forms.Timer queueTimer = new() { Interval = 2000 };
     private readonly System.Windows.Forms.Timer mashhadScheduleTimer = new() { Interval = 100 };
+    private readonly System.Windows.Forms.Timer captchaAlarmTimer = new() { Interval = 5000 };
     private bool webReady;
     private bool isSavingReceipt;
     private bool receiptSavedForCurrentPage;
@@ -1538,7 +1540,7 @@ internal sealed class MainForm : Form
     public MainForm(bool hidden)
     {
         startHidden = hidden;
-        Text = "یار بات نوبت | مدیریت هوشمند پرونده‌ها | نسخه ۲.۴.۵";
+        Text = "یار بات نوبت | مدیریت هوشمند پرونده‌ها | نسخه ۲.۴.۶";
         Width = 1400; Height = 900; MinimumSize = new Size(1040, 690);
         StartPosition = FormStartPosition.CenterScreen;
         RightToLeft = RightToLeft.Yes; RightToLeftLayout = true;
@@ -1588,6 +1590,7 @@ internal sealed class MainForm : Form
         clockTimer.Start();
         queueTimer.Tick += async (_, _) => await AutoQueueTickAsync();
         mashhadScheduleTimer.Tick += (_, _) => CheckMashhadScheduledStart();
+        captchaAlarmTimer.Tick += (_, _) => SystemSounds.Exclamation.Play();
         if (appSettings.AutoQueueEnabled)
         {
             queueTimer.Start();
@@ -2800,12 +2803,14 @@ internal sealed class MainForm : Form
         {
             if (appSettings.AutoQueueEnabled)
             {
-                ApplicantProfile? firstQueued = LocalData.LoadProfiles()
+                List<ApplicantProfile> pendingProfiles = LocalData.LoadProfiles()
                     .Where(p => p.Status is "در صف" or "در انتظار" or "در انتظار ظرفیت")
-                    .OrderBy(p => p.CreatedAt)
-                    .FirstOrDefault();
+                    .ToList();
 
-                appSettings.MashhadQueueMode = firstQueued != null && IsMashhadApplicant(firstQueued);
+                // Zahedan (team2) is processed immediately. Mashhad (team3) is
+                // held until its scheduled Tehran-time start, even when both cities
+                // are present in the queue.
+                appSettings.MashhadQueueMode = pendingProfiles.Any(IsMashhadApplicant);
                 appSettings.MashhadScheduledStartUtc = appSettings.MashhadQueueMode
                     ? GetNextMashhadStartUtc()
                     : null;
@@ -2881,7 +2886,7 @@ internal sealed class MainForm : Form
     {
         TimeZoneInfo tehran = GetTehranTimeZone();
         DateTime nowTehran = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, tehran);
-        DateTime target = nowTehran.Date.AddHours(3).AddMinutes(29).AddSeconds(59);
+        DateTime target = nowTehran.Date.AddHours(3).AddMinutes(29).AddSeconds(23);
         if (nowTehran >= target) target = target.AddDays(1);
         return TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(target, DateTimeKind.Unspecified), tehran);
     }
@@ -3016,13 +3021,6 @@ internal sealed class MainForm : Form
     {
         if (!appSettings.AutoQueueEnabled || queueProcessingBusy || !webReady || browser.CoreWebView2 == null || IsDisposed)
             return;
-        if (appSettings.MashhadScheduledStartUtc is DateTime scheduledStart && DateTime.UtcNow < scheduledStart.ToUniversalTime())
-        {
-            queueRuntimeLabel.Text = "● پایش مشهد منتظر ساعت " + FormatTehranDateTime(scheduledStart) + " تهران است.";
-            queueRuntimeLabel.ForeColor = AppTheme.Amber;
-            return;
-        }
-
         queueProcessingBusy = true;
         try
         {
@@ -3054,17 +3052,32 @@ internal sealed class MainForm : Form
                 }
             }
 
+            bool mashhadIsStillWaiting = appSettings.MashhadQueueMode
+                && appSettings.MashhadScheduledStartUtc is DateTime pendingMashhadStart
+                && DateTime.UtcNow < pendingMashhadStart.ToUniversalTime();
+
+            if (mashhadIsStillWaiting && activeWaitingCapacity != null && IsMashhadApplicant(activeWaitingCapacity))
+            {
+                // Keep the Mashhad applicant persisted, but release the single active
+                // slot so Zahedan applicants can be processed before the Mashhad window.
+                SetActiveApplicant(null);
+                activeWaitingCapacity = null;
+            }
+
             IEnumerable<ApplicantProfile> queuedProfiles = profiles
-                .Where(p => p.Status is "در صف" or "در انتظار");
-            if (appSettings.MashhadQueueMode)
-                queuedProfiles = queuedProfiles.Where(IsMashhadApplicant);
+                .Where(p => p.Status is "در صف" or "در انتظار" or "در انتظار ظرفیت");
+            if (mashhadIsStillWaiting)
+                queuedProfiles = queuedProfiles.Where(p => !IsMashhadApplicant(p));
+
             ApplicantProfile? next = activeWaitingCapacity ?? queuedProfiles
                 .OrderBy(p => p.CreatedAt)
                 .FirstOrDefault();
 
             if (next == null)
             {
-                queueRuntimeLabel.Text = "● صف خودکار فعال است؛ پرونده آماده‌ای وجود ندارد";
+                queueRuntimeLabel.Text = mashhadIsStillWaiting
+                    ? "● پرونده زاهدان آماده‌ای ندارد؛ پرونده‌های مشهد تا ساعت " + FormatTehranDateTime(appSettings.MashhadScheduledStartUtc!.Value) + " تهران منتظر می‌مانند."
+                    : "● صف خودکار فعال است؛ پرونده آماده‌ای وجود ندارد";
                 return;
             }
 
@@ -3229,6 +3242,8 @@ internal sealed class MainForm : Form
         string url = browser.Source?.ToString() ?? "";
         if (IsReceiptUrl(url))
         {
+            captchaAlarmTimer.Stop();
+            captchaTimeoutNotified = false;
             await CheckReceiptRouteAsync();
             return;
         }
@@ -3251,19 +3266,35 @@ internal sealed class MainForm : Form
             """;
         string captchaRaw = await browser.CoreWebView2.ExecuteScriptAsync(captchaStateScript);
         bool captchaVisible = bool.TryParse(captchaRaw, out bool captchaPending) && captchaPending;
+        bool submissionHasWaitedEightSeconds = submissionFlowOpenedUtc != DateTime.MinValue
+            && DateTime.UtcNow - submissionFlowOpenedUtc >= TimeSpan.FromSeconds(8);
+
+        // Audible fallback also runs when the DOM detector misses a CAPTCHA
+        // or the challenge is hidden inside a frame. It never submits or retries.
+        if (captchaVisible || (submissionHasWaitedEightSeconds && !captchaTimeoutNotified))
+        {
+            if (!captchaAlarmTimer.Enabled)
+            {
+                SystemSounds.Exclamation.Play();
+                captchaAlarmTimer.Start();
+            }
+        }
+
+        if (!captchaTimeoutNotified && submissionHasWaitedEightSeconds)
+        {
+            captchaTimeoutNotified = true;
+            string timeoutNotice = captchaVisible
+                ? "CAPTCHA نمایش داده شده اما پس از ۸ ثانیه تأیید نشده است؛ اپراتور را بررسی کنید."
+                : "پس از Submit، تا ۸ ثانیه CAPTCHA یا پاسخ نهایی در مرورگر اصلی تشخیص داده نشد؛ ممکن است پنجره/عنصر در WebView2 نمایش داده نشده باشد. اپراتور باید صفحه را بررسی کند.";
+            profile.LastResult = timeoutNotice;
+            SaveProfileObject(profile);
+            LocalData.Log("مهلت CAPTCHA", $"پس از ۸ ثانیه برای پرونده {profile.Get("name")} هنوز CAPTCHA/پاسخ قطعی دیده نشد؛ هشدار صوتی فعال و کنترل به اپراتور واگذار شد.");
+            ShowBalloon("بررسی CAPTCHA لازم است", "هشت ثانیه گذشته است؛ صدای هشدار فعال است. می‌توانید صفحه جاری را دستی در Chrome یا Firefox باز کنید.");
+            ReloadQueue();
+        }
+
         if (captchaVisible)
         {
-            if (!captchaTimeoutNotified && submissionFlowOpenedUtc != DateTime.MinValue &&
-                DateTime.UtcNow - submissionFlowOpenedUtc >= TimeSpan.FromSeconds(8))
-            {
-                captchaTimeoutNotified = true;
-                const string timeoutNotice = "بیش از ۸ ثانیه از نمایش CAPTCHA گذشته است. برای ادامه، اپراتور می‌تواند در تب Chrome یا Firefox به‌صورت دستی صفحه را باز کند؛ هیچ ارسال یا تلاش CAPTCHA دیگری خودکار آغاز نمی‌شود.";
-                profile.LastResult = timeoutNotice;
-                SaveProfileObject(profile);
-                LocalData.Log("مهلت CAPTCHA", $"تأیید CAPTCHA برای پرونده {profile.Get("name")} پس از ۸ ثانیه هنوز کامل نشده است؛ عملیات خودکار متوقف و کنترل به اپراتور واگذار شد.");
-                ShowBalloon("CAPTCHA هنوز تأیید نشده", "بیش از ۸ ثانیه گذشته است؛ ادامه فقط با انتخاب دستی اپراتور انجام می‌شود.");
-                ReloadQueue();
-            }
             const string waitingMessage = "منتظر تکمیل و تأیید CAPTCHA توسط اپراتور هستیم؛ هیچ ارسال مجددی انجام نمی‌شود.";
             if (!captchaTimeoutNotified && !string.Equals(profile.LastResult, waitingMessage, StringComparison.Ordinal))
             {
@@ -3294,6 +3325,8 @@ internal sealed class MainForm : Form
 
         if (IsCapacityFullText(pageText))
         {
+            captchaAlarmTimer.Stop();
+            captchaTimeoutNotified = false;
             profile.Status = "در انتظار ظرفیت";
             profile.LastError = "";
             profile.LastResult = "پاسخ نهایی سامانه: تاریخ/ظرفیت نوبت پر است؛ همین پرونده در صف انتظار باقی می‌ماند.";
@@ -3319,6 +3352,8 @@ internal sealed class MainForm : Form
         string detail = string.IsNullOrWhiteSpace(pageText)
             ? "پس از تأیید CAPTCHA، طی مهلت بررسی نه رسید دریافت شد و نه پیام ظرفیت قابل تشخیص."
             : ShortError(pageText);
+        captchaAlarmTimer.Stop();
+        captchaTimeoutNotified = false;
         profile.Status = "نیازمند بررسی";
         profile.LastError = ShortError($"آدرس جاری: {url} | پاسخ صفحه: {detail}");
         profile.LastResult = LooksLikeSubmissionError(pageText)
@@ -4416,6 +4451,7 @@ internal sealed class MainForm : Form
             clockTimer.Stop();
             queueTimer.Stop();
             mashhadScheduleTimer.Stop();
+            captchaAlarmTimer.Stop();
             SetThreadExecutionState(EsContinuous);
             return;
         }
@@ -4427,7 +4463,7 @@ internal sealed class MainForm : Form
             tray.ShowBalloonTip(5000);
             return;
         }
-        routeTimer.Stop(); clockTimer.Stop(); queueTimer.Stop(); mashhadScheduleTimer.Stop(); SetThreadExecutionState(EsContinuous);
+        routeTimer.Stop(); clockTimer.Stop(); queueTimer.Stop(); mashhadScheduleTimer.Stop(); captchaAlarmTimer.Stop(); SetThreadExecutionState(EsContinuous);
         LocalData.Log("برنامه", "برنامه به‌طور کامل بسته شد.");
     }
 
@@ -4435,7 +4471,7 @@ internal sealed class MainForm : Form
     {
         if (disposing)
         {
-            routeTimer.Dispose(); clockTimer.Dispose(); queueTimer.Dispose(); mashhadScheduleTimer.Dispose(); SetThreadExecutionState(EsContinuous);
+            routeTimer.Dispose(); clockTimer.Dispose(); queueTimer.Dispose(); mashhadScheduleTimer.Dispose(); captchaAlarmTimer.Dispose(); SetThreadExecutionState(EsContinuous);
             tray.Visible = false; tray.Dispose(); browser.Dispose();
         }
         base.Dispose(disposing);
