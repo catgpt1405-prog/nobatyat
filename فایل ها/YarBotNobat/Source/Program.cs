@@ -1021,8 +1021,10 @@ internal sealed class YarBotAppSettings
     // A Mashhad queue waits for its daily start time in Tehran time.
     public bool MashhadQueueMode { get; set; } = false;
     public DateTime? MashhadScheduledStartUtc { get; set; }
-    // Remains true after the scheduled start so Mashhad applicants keep priority until drained.
+    // Legacy marker retained for settings compatibility.
     public bool MashhadStartReached { get; set; } = false;
+    // Tehran-local date of the last daily Mashhad start, formatted yyyy-MM-dd.
+    public string MashhadLastStartedLocalDate { get; set; } = "";
     // Start the app in the notification area after the current Windows user signs in.
     public bool StartWithWindows { get; set; } = true;
     // Persisted so a restart never silently starts a second applicant while one is awaiting review.
@@ -1551,10 +1553,18 @@ internal sealed class MainForm : Form
         Font = AppTheme.Body; BackColor = AppTheme.Background;
         LocalData.Initialize();
         appSettings = AppSettingsStore.Load();
-        // Migration from 2.4.6: a null schedule with Mashhad mode enabled meant
-        // the scheduled start had already elapsed.
+        // Migrate older one-shot Mashhad schedules to a recurring daily schedule.
+        // If the previous version had already fired today's event, preserve that
+        // fact so restarting cannot trigger a duplicate cycle on the same day.
         if (appSettings.MashhadQueueMode && !appSettings.MashhadScheduledStartUtc.HasValue)
-            appSettings.MashhadStartReached = true;
+        {
+            if (appSettings.MashhadStartReached && string.IsNullOrWhiteSpace(appSettings.MashhadLastStartedLocalDate))
+                appSettings.MashhadLastStartedLocalDate = GetTehranDateKey(DateTime.UtcNow);
+            appSettings.MashhadScheduledStartUtc = GetNextMashhadStartUtc();
+            appSettings.MashhadStartReached = false;
+            try { AppSettingsStore.Save(appSettings); }
+            catch (Exception ex) { LocalData.Log("زمان‌بندی مشهد", "مهاجرت زمان‌بندی روزانه ذخیره نشد: " + ex.Message); }
+        }
         RecoverQueueStateAfterRestart();
         if (appSettings.StartWithWindows && !IsStartupEnabled())
         {
@@ -1601,7 +1611,12 @@ internal sealed class MainForm : Form
         if (appSettings.AutoQueueEnabled)
         {
             queueTimer.Start();
-            if (appSettings.MashhadScheduledStartUtc.HasValue) mashhadScheduleTimer.Start();
+            if (appSettings.MashhadQueueMode)
+            {
+                if (!appSettings.MashhadScheduledStartUtc.HasValue)
+                    appSettings.MashhadScheduledStartUtc = GetNextMashhadStartUtc();
+                mashhadScheduleTimer.Start();
+            }
         }
         UpdateQueueRuntimeStatus();
         Shown += async (_, _) =>
@@ -2820,6 +2835,7 @@ internal sealed class MainForm : Form
                 // are present in the queue.
                 appSettings.MashhadQueueMode = pendingProfiles.Any(IsMashhadApplicant);
                 appSettings.MashhadStartReached = false;
+                appSettings.MashhadLastStartedLocalDate = "";
                 appSettings.MashhadScheduledStartUtc = appSettings.MashhadQueueMode
                     ? GetNextMashhadStartUtc()
                     : null;
@@ -2829,6 +2845,7 @@ internal sealed class MainForm : Form
                 appSettings.MashhadScheduledStartUtc = null;
                 appSettings.MashhadQueueMode = false;
                 appSettings.MashhadStartReached = false;
+                appSettings.MashhadLastStartedLocalDate = "";
             }
 
             AppSettingsStore.Save(appSettings);
@@ -2898,9 +2915,25 @@ internal sealed class MainForm : Form
         TimeZoneInfo tehran = GetTehranTimeZone();
         DateTime nowTehran = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, tehran);
         DateTime target = nowTehran.Date.AddHours(3).AddMinutes(29).AddSeconds(23);
-        if (nowTehran >= target) target = target.AddDays(1);
+        if (nowTehran > target) target = target.AddDays(1);
         return TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(target, DateTimeKind.Unspecified), tehran);
     }
+
+    private static string GetTehranDateKey(DateTime utcDateTime)
+    {
+        DateTime utc = utcDateTime.Kind == DateTimeKind.Utc
+            ? utcDateTime
+            : DateTime.SpecifyKind(utcDateTime, DateTimeKind.Utc);
+        return TimeZoneInfo.ConvertTimeFromUtc(utc, GetTehranTimeZone())
+            .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+    }
+
+    private bool HasMashhadStartedToday() =>
+        !string.IsNullOrWhiteSpace(appSettings.MashhadLastStartedLocalDate)
+        && string.Equals(
+            appSettings.MashhadLastStartedLocalDate,
+            GetTehranDateKey(DateTime.UtcNow),
+            StringComparison.Ordinal);
 
     private static string FormatTehranDateTime(DateTime utcDateTime)
     {
@@ -2912,38 +2945,69 @@ internal sealed class MainForm : Form
 
     private void CheckMashhadScheduledStart()
     {
-        if (!appSettings.AutoQueueEnabled || appSettings.MashhadScheduledStartUtc is not DateTime scheduledStart)
+        if (!appSettings.AutoQueueEnabled || !appSettings.MashhadQueueMode)
         {
             mashhadScheduleTimer.Stop();
             return;
         }
 
+        if (appSettings.MashhadScheduledStartUtc is not DateTime scheduledStart)
+        {
+            // Repair a missing persisted next-run value without disabling recurrence.
+            appSettings.MashhadScheduledStartUtc = GetNextMashhadStartUtc();
+            try { AppSettingsStore.Save(appSettings); }
+            catch (Exception ex) { LocalData.Log("خطای زمان‌بندی", "ذخیره زمان بعدی مشهد ناموفق بود: " + ex.Message); }
+            return;
+        }
+
         DateTime dueUtc = scheduledStart.Kind == DateTimeKind.Utc
             ? scheduledStart
-            : scheduledStart.ToUniversalTime();
+            : DateTime.SpecifyKind(scheduledStart, DateTimeKind.Utc);
         if (DateTime.UtcNow < dueUtc) return;
 
-        mashhadScheduleTimer.Stop();
-        appSettings.MashhadScheduledStartUtc = null;
-        appSettings.MashhadStartReached = true;
+        string todayKey = GetTehranDateKey(DateTime.UtcNow);
+        bool alreadyStartedToday = string.Equals(
+            appSettings.MashhadLastStartedLocalDate,
+            todayKey,
+            StringComparison.Ordinal);
+
+        DateTime? previousSchedule = appSettings.MashhadScheduledStartUtc;
+        string previousStartedDate = appSettings.MashhadLastStartedLocalDate;
+        bool previousLegacyFlag = appSettings.MashhadStartReached;
+
+        // Record today's event exactly once, then immediately arm tomorrow's run.
+        if (!alreadyStartedToday)
+        {
+            appSettings.MashhadLastStartedLocalDate = todayKey;
+            appSettings.MashhadStartReached = true;
+        }
+        appSettings.MashhadScheduledStartUtc = GetNextMashhadStartUtc();
+
         try
         {
             AppSettingsStore.Save(appSettings);
         }
         catch (Exception ex)
         {
-            appSettings.MashhadScheduledStartUtc = scheduledStart;
-            appSettings.MashhadStartReached = false;
-            mashhadScheduleTimer.Start();
-            LocalData.Log("خطای زمان‌بندی", "ثبت شروع زمان‌بندی‌شده مشهد ناموفق بود: " + ex.Message);
+            appSettings.MashhadScheduledStartUtc = previousSchedule;
+            appSettings.MashhadLastStartedLocalDate = previousStartedDate;
+            appSettings.MashhadStartReached = previousLegacyFlag;
+            LocalData.Log("خطای زمان‌بندی", "ذخیره چرخه روزانه مشهد ناموفق بود: " + ex.Message);
             return;
         }
 
-        string localStart = FormatTehranDateTime(dueUtc);
-        LocalData.Log("زمان‌بندی مشهد", "زمان شروع " + localStart + " تهران رسید؛ چرخه پایش مشهد فعال شد.");
-        ShowBalloon("زمان پایش مشهد رسید", "چرخه صف مشهد آغاز شد؛ CAPTCHA همچنان توسط اپراتور انجام می‌شود.");
-        queueRuntimeLabel.Text = "● زمان شروع مشهد رسید؛ پایش صف آغاز شد.";
-        _ = AutoQueueTickAsync();
+        // Keep the timer alive for the next calendar day.
+        mashhadScheduleTimer.Start();
+
+        if (!alreadyStartedToday)
+        {
+            string localStart = FormatTehranDateTime(dueUtc);
+            string nextStart = FormatTehranDateTime(appSettings.MashhadScheduledStartUtc.Value);
+            LocalData.Log("زمان‌بندی مشهد", "چرخه روزانه مشهد در " + localStart + " تهران فعال شد؛ اجرای بعدی: " + nextStart + ".");
+            ShowBalloon("زمان پایش روزانه مشهد رسید", "چرخه امروز آغاز شد؛ اجرای بعدی فردا ساعت ۰۳:۲۹:۲۳ تهران است.");
+            queueRuntimeLabel.Text = "● پایش روزانه مشهد آغاز شد؛ اجرای بعدی: " + nextStart;
+            _ = AutoQueueTickAsync();
+        }
     }
 
     private void UpdateAutoQueueToggleButton()
@@ -2963,9 +3027,12 @@ internal sealed class MainForm : Form
     {
         UpdateAutoQueueToggleButton();
         if (queueRuntimeLabel.IsDisposed) return;
-        if (appSettings.AutoQueueEnabled && appSettings.MashhadScheduledStartUtc is DateTime scheduledStart)
+        if (appSettings.AutoQueueEnabled && appSettings.MashhadQueueMode && appSettings.MashhadScheduledStartUtc is DateTime scheduledStart)
         {
-            queueRuntimeLabel.Text = "● شروع پایش مشهد: " + FormatTehranDateTime(scheduledStart) + " (وقت تهران)";
+            string caption = HasMashhadStartedToday()
+                ? "● پایش مشهد امروز آغاز شده؛ اجرای روزانه بعدی: "
+                : "● شروع پایش روزانه مشهد: ";
+            queueRuntimeLabel.Text = caption + FormatTehranDateTime(scheduledStart) + " (وقت تهران)";
             queueRuntimeLabel.ForeColor = AppTheme.Amber;
             return;
         }
@@ -2980,7 +3047,7 @@ internal sealed class MainForm : Form
             }
             if (active?.Status == "در انتظار ظرفیت")
             {
-                queueRuntimeLabel.Text = "● ظرفیت تکمیل است؛ همان پرونده در چرخه بررسی کنترل‌شده می‌ماند";
+                queueRuntimeLabel.Text = "● ظرفیت تکمیل است؛ همان پرونده پس از ۳۰ ثانیه دوباره آماده بررسی می‌شود";
                 queueRuntimeLabel.ForeColor = AppTheme.Amber;
                 return;
             }
@@ -3046,6 +3113,7 @@ internal sealed class MainForm : Form
             {
                 appSettings.MashhadQueueMode = true;
                 appSettings.MashhadStartReached = false;
+                appSettings.MashhadLastStartedLocalDate = "";
                 appSettings.MashhadScheduledStartUtc = GetNextMashhadStartUtc();
                 try
                 {
@@ -3091,8 +3159,16 @@ internal sealed class MainForm : Form
                 }
             }
 
+            // If the 100 ms scheduler tick and queue tick race at the target second,
+            // process the due schedule here before selecting an applicant.
+            if (appSettings.MashhadQueueMode
+                && appSettings.MashhadScheduledStartUtc is DateTime dueMashhad
+                && DateTime.UtcNow >= dueMashhad.ToUniversalTime())
+                CheckMashhadScheduledStart();
+
+            bool mashhadStartedToday = appSettings.MashhadQueueMode && HasMashhadStartedToday();
             bool mashhadIsStillWaiting = appSettings.MashhadQueueMode
-                && !appSettings.MashhadStartReached
+                && !mashhadStartedToday
                 && appSettings.MashhadScheduledStartUtc is DateTime pendingMashhadStart
                 && DateTime.UtcNow < pendingMashhadStart.ToUniversalTime();
 
@@ -3111,7 +3187,7 @@ internal sealed class MainForm : Form
             // merely waiting for capacity; never interrupt an active CAPTCHA/review flow.
             if (!mashhadIsStillWaiting
                 && appSettings.MashhadQueueMode
-                && appSettings.MashhadStartReached
+                && mashhadStartedToday
                 && hasPendingMashhad
                 && activeWaitingCapacity != null
                 && !IsMashhadApplicant(activeWaitingCapacity))
@@ -3121,20 +3197,14 @@ internal sealed class MainForm : Form
                 LocalData.Log("اولویت صف", "زمان مشهد رسید؛ پرونده زاهدانِ منتظر ظرفیت بدون حذف از صف کنار رفت تا پرونده‌های مشهد بررسی شوند.");
             }
 
-            // Once the Mashhad backlog is drained, return to the ordinary FIFO queue.
-            if (appSettings.MashhadQueueMode && appSettings.MashhadStartReached && !hasPendingMashhad)
-            {
-                appSettings.MashhadQueueMode = false;
-                appSettings.MashhadStartReached = false;
-                try { AppSettingsStore.Save(appSettings); }
-                catch (Exception ex) { LocalData.Log("تنظیمات", "پاک‌سازی وضعیت اولویت مشهد ناموفق بود: " + ex.Message); }
-            }
-
+            // Keep the daily Mashhad schedule enabled even after today's backlog is
+            // drained. The normal FIFO queue can continue serving Zahedan applicants;
+            // tomorrow's 03:29:23 trigger will prioritize any new Mashhad records.
             IEnumerable<ApplicantProfile> queuedProfiles = profiles
                 .Where(p => p.Status is "در صف" or "در انتظار" or "در انتظار ظرفیت");
             if (mashhadIsStillWaiting)
                 queuedProfiles = queuedProfiles.Where(p => !IsMashhadApplicant(p));
-            else if (appSettings.MashhadQueueMode && appSettings.MashhadStartReached && hasPendingMashhad)
+            else if (appSettings.MashhadQueueMode && mashhadStartedToday && hasPendingMashhad)
                 queuedProfiles = queuedProfiles.Where(IsMashhadApplicant);
 
             ApplicantProfile? next = activeWaitingCapacity ?? queuedProfiles
@@ -3401,7 +3471,7 @@ internal sealed class MainForm : Form
             captchaTimeoutNotified = false;
             profile.Status = "در انتظار ظرفیت";
             profile.LastError = "";
-            profile.LastResult = "پاسخ نهایی سامانه: تاریخ/ظرفیت نوبت پر است؛ همین پرونده در صف انتظار باقی می‌ماند.";
+            profile.LastResult = "پاسخ نهایی سامانه: تاریخ/ظرفیت نوبت پر است؛ همین پرونده پس از ۳۰ ثانیه برای بررسی مجدد آماده می‌شود.";
             SaveProfileObject(profile);
             submissionFlowOpenedUtc = DateTime.MinValue;
             submissionResultWaitStartedUtc = DateTime.MinValue;
@@ -3896,10 +3966,11 @@ internal sealed class MainForm : Form
             {
                 ShowBalloon(profileReady ? "پرونده آماده بازبینی است" : "پرونده نیازمند بررسی است",
                     profileReady
-                        ? "اطلاعات آماده شد؛ برای کلیک یک‌باره Submit تأیید اپراتور لازم است. CAPTCHA را شخصاً تکمیل کنید."
+                        ? "اطلاعات و مدرک آماده شد. برای بررسی ظرفیت، دکمه «بازکردن تأیید امنیتی» را خودتان بزنید؛ Submit و CAPTCHA خودکار انجام نمی‌شوند."
                         : "علت نقص یا خطا در پرونده ذخیره شد.");
-                if (profileReady)
-                    await OpenCaptchaForCurrentFormAsync(requireOperatorApproval: true);
+                // Do not call OpenCaptchaForCurrentFormAsync here. That method
+                // clicks the portal's official Submit button and must only be
+                // reached from the operator's explicit toolbar action.
             }
         }
         catch (Exception ex)
