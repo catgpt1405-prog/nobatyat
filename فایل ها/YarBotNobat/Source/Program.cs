@@ -1016,6 +1016,9 @@ internal sealed class YarBotAppSettings
     public bool ScreenshotVbsDefaultPathMigrated { get; set; }
     // The background queue is opt-in for new installs and never activates the final Submit button.
     public bool AutoQueueEnabled { get; set; } = false;
+    // A Mashhad queue waits for its daily start time in Tehran time.
+    public bool MashhadQueueMode { get; set; } = false;
+    public DateTime? MashhadScheduledStartUtc { get; set; }
     // Start the app in the notification area after the current Windows user signs in.
     public bool StartWithWindows { get; set; } = true;
     // Persisted so a restart never silently starts a second applicant while one is awaiting review.
@@ -1490,7 +1493,6 @@ internal sealed class MainForm : Form
     private readonly DataGridView receiptsGrid = CreateGrid();
     private readonly DataGridView logsGrid = CreateGrid();
     private readonly WebView2 browser = new() { Dock = DockStyle.Fill };
-    private readonly List<WebView2> auxiliaryBrowsers = [];
     private readonly Panel pageHost = new() { Dock = DockStyle.Fill, BackColor = AppTheme.Background };
     private readonly Dictionary<string, Control> pageCache = new(StringComparer.OrdinalIgnoreCase);
     private Label dashboardBrowserStatus = new() { AutoSize = true, Font = new Font("Segoe UI", 10, FontStyle.Bold), ForeColor = AppTheme.Amber };
@@ -1516,11 +1518,13 @@ internal sealed class MainForm : Form
     private DateTime lastAvailabilitySummaryLogUtc = DateTime.MinValue;
     private DateTime submissionFlowOpenedUtc = DateTime.MinValue;
     private DateTime submissionResultWaitStartedUtc = DateTime.MinValue;
+    private bool captchaTimeoutNotified;
     private DateTime lastPowerRequestUtc = DateTime.MinValue;
     private readonly NotifyIcon tray = new() { Icon = SystemIcons.Application, Text = "یار بات نوبت", Visible = true };
     private readonly System.Windows.Forms.Timer routeTimer = new() { Interval = 5000 };
     private readonly System.Windows.Forms.Timer clockTimer = new() { Interval = 1000 };
     private readonly System.Windows.Forms.Timer queueTimer = new() { Interval = 2000 };
+    private readonly System.Windows.Forms.Timer mashhadScheduleTimer = new() { Interval = 100 };
     private bool webReady;
     private bool isSavingReceipt;
     private bool receiptSavedForCurrentPage;
@@ -1534,7 +1538,7 @@ internal sealed class MainForm : Form
     public MainForm(bool hidden)
     {
         startHidden = hidden;
-        Text = "یار بات نوبت | مدیریت هوشمند پرونده‌ها | نسخه ۲.۴.۳";
+        Text = "یار بات نوبت | مدیریت هوشمند پرونده‌ها | نسخه ۲.۴.۴";
         Width = 1400; Height = 900; MinimumSize = new Size(1040, 690);
         StartPosition = FormStartPosition.CenterScreen;
         RightToLeft = RightToLeft.Yes; RightToLeftLayout = true;
@@ -1583,7 +1587,12 @@ internal sealed class MainForm : Form
         clockTimer.Tick += (_, _) => UpdateClock();
         clockTimer.Start();
         queueTimer.Tick += async (_, _) => await AutoQueueTickAsync();
-        if (appSettings.AutoQueueEnabled) queueTimer.Start();
+        mashhadScheduleTimer.Tick += (_, _) => CheckMashhadScheduledStart();
+        if (appSettings.AutoQueueEnabled)
+        {
+            queueTimer.Start();
+            if (appSettings.MashhadScheduledStartUtc.HasValue) mashhadScheduleTimer.Start();
+        }
         UpdateQueueRuntimeStatus();
         Shown += async (_, _) =>
         {
@@ -1993,55 +2002,119 @@ internal sealed class MainForm : Form
         browser.Margin = new Padding(0);
         primaryTab.Controls.Add(browser);
         views.TabPages.Add(primaryTab);
-        views.TabPages.Add(CreateAuxiliaryBrowserTab("نمای دوم", 0));
-        views.TabPages.Add(CreateAuxiliaryBrowserTab("نمای سوم", 1));
+        views.TabPages.Add(CreateExternalBrowserTab("نمای دوم | Google Chrome", "Google Chrome", "chrome.exe"));
+        views.TabPages.Add(CreateExternalBrowserTab("نمای سوم | Mozilla Firefox", "Mozilla Firefox", "firefox.exe"));
         page.Controls.Add(views, 0, 1);
         return page;
     }
 
-    private TabPage CreateAuxiliaryBrowserTab(string title, int index)
+    private TabPage CreateExternalBrowserTab(string title, string browserName, string executableName)
     {
         var tab = new TabPage(title) { BackColor = AppTheme.Surface };
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, BackColor = AppTheme.Surface };
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, BackColor = AppTheme.Surface, Padding = new Padding(12) };
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
         var addressBar = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Padding = new Padding(4) };
-        var address = new TextBox { Width = 560, Height = 28, Font = AppTheme.Body, RightToLeft = RightToLeft.No, PlaceholderText = "نشانی https:// یا http:// برای مشاهده دستی" };
-        var view = new WebView2 { Dock = DockStyle.Fill, Margin = new Padding(0) };
-        auxiliaryBrowsers.Add(view);
-        var open = MakeButton("بازکردن در این نما", true, 145, async (_, _) =>
+        var address = new TextBox
         {
-            string target = address.Text.Trim();
-            if (!Uri.TryCreate(target, UriKind.Absolute, out Uri? uri) ||
-                (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
-            {
-                MessageBox.Show("فقط نشانی کامل HTTP یا HTTPS مجاز است.", "نشانی نامعتبر", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-            try
-            {
-                if (view.CoreWebView2 == null)
-                {
-                    CoreWebView2Environment? environment = browser.CoreWebView2?.Environment;
-                    await view.EnsureCoreWebView2Async(environment);
-                }
-                CoreWebView2 core = view.CoreWebView2
-                    ?? throw new InvalidOperationException("موتور WebView2 پس از راه‌اندازی در دسترس نیست.");
-                core.Settings.AreDevToolsEnabled = false;
-                core.Settings.AreDefaultContextMenusEnabled = true;
-                core.Navigate(uri.AbsoluteUri);
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show("بازکردن صفحه در نمای کمکی ناموفق بود:\n" + ex.Message, "خطای مرورگر", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
-        });
+            Width = 560,
+            Height = 28,
+            Font = AppTheme.Body,
+            RightToLeft = RightToLeft.No,
+            PlaceholderText = "نشانی HTTP یا HTTPS؛ خالی باشد صفحه مرورگر اصلی باز می‌شود"
+        };
+        var open = MakeButton("بازکردن دستی در " + browserName, true, 190, (_, _) =>
+            OpenExternalBrowser(executableName, browserName, address.Text));
         addressBar.Controls.Add(address);
         addressBar.Controls.Add(open);
+
+        var note = new Label
+        {
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.TopRight,
+            Font = AppTheme.Body,
+            ForeColor = AppTheme.Muted,
+            Padding = new Padding(12),
+            Text = browserName + " به‌صورت برنامه مستقل ویندوز باز می‌شود. انتقال صفحه و ادامه کار فقط با انتخاب اپراتور انجام می‌شود؛ این نما CAPTCHA یا ارسال نهایی را خودکار تکرار نمی‌کند."
+        };
+
         layout.Controls.Add(addressBar, 0, 0);
-        layout.Controls.Add(view, 0, 1);
+        layout.Controls.Add(note, 0, 1);
         tab.Controls.Add(layout);
         return tab;
+    }
+
+    private void OpenExternalBrowser(string executableName, string browserName, string requestedAddress)
+    {
+        string target = requestedAddress.Trim();
+        if (string.IsNullOrWhiteSpace(target))
+            target = browser.Source?.ToString() ?? OfficialUrl;
+
+        if (!Uri.TryCreate(target, UriKind.Absolute, out Uri? uri) ||
+            (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+        {
+            MessageBox.Show("فقط نشانی کامل HTTP یا HTTPS مجاز است.", "نشانی نامعتبر", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        try
+        {
+            string executable = FindExternalBrowserExecutable(executableName) ?? executableName;
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = executable,
+                Arguments = "\"" + uri.AbsoluteUri + "\"",
+                UseShellExecute = true
+            });
+            LocalData.Log("مرورگر خارجی", $"اپراتور صفحه {uri.Host} را برای ادامه دستی در {browserName} باز کرد.");
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(
+                $"بازکردن {browserName} ناموفق بود. مطمئن شوید مرورگر نصب است.\n{ex.Message}",
+                "مرورگر نصب نیست یا اجرا نشد",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
+        }
+    }
+
+    private static string? FindExternalBrowserExecutable(string executableName)
+    {
+        string[] registryPaths =
+        [
+            $@"Software\Microsoft\Windows\CurrentVersion\App Paths\{executableName}",
+            $@"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{executableName}",
+            $@"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\{executableName}"
+        ];
+
+        foreach (string registryPath in registryPaths)
+        {
+            using RegistryKey? userKey = Registry.CurrentUser.OpenSubKey(registryPath);
+            string? userPath = (userKey?.GetValue(null) as string)?.Trim('"');
+            if (!string.IsNullOrWhiteSpace(userPath) && File.Exists(userPath)) return userPath;
+
+            using RegistryKey? machineKey = Registry.LocalMachine.OpenSubKey(registryPath);
+            string? machinePath = (machineKey?.GetValue(null) as string)?.Trim('"');
+            if (!string.IsNullOrWhiteSpace(machinePath) && File.Exists(machinePath)) return machinePath;
+        }
+
+        string[] roots =
+        [
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+        ];
+        string relativePath = executableName.Equals("chrome.exe", StringComparison.OrdinalIgnoreCase)
+            ? Path.Combine("Google", "Chrome", "Application", "chrome.exe")
+            : Path.Combine("Mozilla Firefox", "firefox.exe");
+
+        foreach (string root in roots.Where(x => !string.IsNullOrWhiteSpace(x)))
+        {
+            string candidate = Path.Combine(root, relativePath);
+            if (File.Exists(candidate)) return candidate;
+        }
+        return null;
     }
 
     private Control BuildReceiptsPage()
@@ -2716,25 +2789,55 @@ internal sealed class MainForm : Form
     private void ToggleAutoQueue()
     {
         bool previous = appSettings.AutoQueueEnabled;
+        bool previousMashhadMode = appSettings.MashhadQueueMode;
+        DateTime? previousSchedule = appSettings.MashhadScheduledStartUtc;
         appSettings.AutoQueueEnabled = !previous;
         try
         {
+            if (appSettings.AutoQueueEnabled)
+            {
+                ApplicantProfile? firstQueued = LocalData.LoadProfiles()
+                    .Where(p => p.Status is "در صف" or "در انتظار" or "در انتظار ظرفیت")
+                    .OrderBy(p => p.CreatedAt)
+                    .FirstOrDefault();
+
+                appSettings.MashhadQueueMode = firstQueued != null && IsMashhadApplicant(firstQueued);
+                appSettings.MashhadScheduledStartUtc = appSettings.MashhadQueueMode
+                    ? GetNextMashhadStartUtc()
+                    : null;
+            }
+            else
+            {
+                appSettings.MashhadScheduledStartUtc = null;
+                appSettings.MashhadQueueMode = false;
+            }
+
             AppSettingsStore.Save(appSettings);
             if (appSettings.AutoQueueEnabled)
             {
                 KeepWindowsAwake();
-                // Begin/resume the persisted queue. The timer only starts one worker at a time.
                 queueTimer.Start();
-                LocalData.Log("صف خودکار", "کاربر دکمه شروع خودکار را روشن کرد؛ صف فعال شد.");
-                ShowBalloon("صف خودکار روشن شد", "پایش فرم و آماده‌سازی ترتیبی پرونده‌ها آغاز شد.");
+                if (appSettings.MashhadScheduledStartUtc is DateTime scheduledStart)
+                {
+                    mashhadScheduleTimer.Start();
+                    string localStart = FormatTehranDateTime(scheduledStart);
+                    queueRuntimeLabel.Text = "● شروع پایش مشهد زمان‌بندی شد: " + localStart;
+                    LocalData.Log("زمان‌بندی مشهد", "شروع صف مشهد برای ساعت " + localStart + " به وقت تهران ذخیره شد.");
+                    ShowBalloon("پایش مشهد زمان‌بندی شد", "شروع چرخه در ساعت " + localStart + " به وقت تهران انجام می‌شود.");
+                }
+                else
+                {
+                    mashhadScheduleTimer.Stop();
+                    LocalData.Log("صف خودکار", "کاربر دکمه شروع خودکار را روشن کرد؛ صف فعال شد.");
+                    ShowBalloon("صف خودکار روشن شد", "پایش فرم و آماده‌سازی ترتیبی پرونده‌ها آغاز شد.");
+                }
             }
             else
             {
                 ReleaseWindowsAwake();
-                // Stop future timer cycles; an operation already in progress is allowed to
-                // finish its current safe step so a profile is not left half-written.
+                mashhadScheduleTimer.Stop();
                 queueTimer.Stop();
-                LocalData.Log("صف خودکار", "کاربر دکمه توقف خودکار را زد؛ چرخه‌های بعدی متوقف شدند.");
+                LocalData.Log("صف خودکار", "کاربر دکمه توقف خودکار را زد؛ زمان‌بندی احتمالی مشهد لغو و چرخه‌های بعدی متوقف شدند.");
                 ShowBalloon("صف خودکار خاموش شد", queueProcessingBusy
                     ? "چرخه جاری در حال پایان امن است؛ پرونده جدیدی شروع نمی‌شود."
                     : "پرونده‌ها و اطلاعات ذخیره‌شده باقی می‌مانند.");
@@ -2745,9 +2848,80 @@ internal sealed class MainForm : Form
         catch (Exception ex)
         {
             appSettings.AutoQueueEnabled = previous;
+            appSettings.MashhadQueueMode = previousMashhadMode;
+            appSettings.MashhadScheduledStartUtc = previousSchedule;
+            try { AppSettingsStore.Save(appSettings); } catch { }
+            if (previousSchedule.HasValue) mashhadScheduleTimer.Start(); else mashhadScheduleTimer.Stop();
             MessageBox.Show("ذخیره وضعیت شروع خودکار ناموفق بود:\n" + ex.Message, "خطا", MessageBoxButtons.OK, MessageBoxIcon.Error);
             UpdateAutoQueueToggleButton();
         }
+    }
+
+    private static bool IsMashhadApplicant(ApplicantProfile profile) =>
+        string.Equals(profile.Get("team"), "team3", StringComparison.OrdinalIgnoreCase);
+
+    private static TimeZoneInfo GetTehranTimeZone()
+    {
+        try { return TimeZoneInfo.FindSystemTimeZoneById("Iran Standard Time"); }
+        catch (TimeZoneNotFoundException)
+        {
+            try { return TimeZoneInfo.FindSystemTimeZoneById("Asia/Tehran"); }
+            catch (TimeZoneNotFoundException)
+            {
+                return TimeZoneInfo.CreateCustomTimeZone("Asia/Tehran-Fallback", TimeSpan.FromHours(3.5), "Asia/Tehran", "Asia/Tehran");
+            }
+        }
+    }
+
+    private static DateTime GetNextMashhadStartUtc()
+    {
+        TimeZoneInfo tehran = GetTehranTimeZone();
+        DateTime nowTehran = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, tehran);
+        DateTime target = nowTehran.Date.AddHours(3).AddMinutes(29).AddSeconds(59);
+        if (nowTehran >= target) target = target.AddDays(1);
+        return TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(target, DateTimeKind.Unspecified), tehran);
+    }
+
+    private static string FormatTehranDateTime(DateTime utcDateTime)
+    {
+        DateTime utc = utcDateTime.Kind == DateTimeKind.Utc
+            ? utcDateTime
+            : DateTime.SpecifyKind(utcDateTime, DateTimeKind.Utc);
+        return TimeZoneInfo.ConvertTimeFromUtc(utc, GetTehranTimeZone()).ToString("yyyy/MM/dd HH:mm:ss", CultureInfo.InvariantCulture);
+    }
+
+    private void CheckMashhadScheduledStart()
+    {
+        if (!appSettings.AutoQueueEnabled || appSettings.MashhadScheduledStartUtc is not DateTime scheduledStart)
+        {
+            mashhadScheduleTimer.Stop();
+            return;
+        }
+
+        DateTime dueUtc = scheduledStart.Kind == DateTimeKind.Utc
+            ? scheduledStart
+            : scheduledStart.ToUniversalTime();
+        if (DateTime.UtcNow < dueUtc) return;
+
+        mashhadScheduleTimer.Stop();
+        appSettings.MashhadScheduledStartUtc = null;
+        try
+        {
+            AppSettingsStore.Save(appSettings);
+        }
+        catch (Exception ex)
+        {
+            appSettings.MashhadScheduledStartUtc = scheduledStart;
+            mashhadScheduleTimer.Start();
+            LocalData.Log("خطای زمان‌بندی", "ثبت شروع زمان‌بندی‌شده مشهد ناموفق بود: " + ex.Message);
+            return;
+        }
+
+        string localStart = FormatTehranDateTime(dueUtc);
+        LocalData.Log("زمان‌بندی مشهد", "زمان شروع " + localStart + " تهران رسید؛ چرخه پایش مشهد فعال شد.");
+        ShowBalloon("زمان پایش مشهد رسید", "چرخه صف مشهد آغاز شد؛ CAPTCHA همچنان توسط اپراتور انجام می‌شود.");
+        queueRuntimeLabel.Text = "● زمان شروع مشهد رسید؛ پایش صف آغاز شد.";
+        _ = AutoQueueTickAsync();
     }
 
     private void UpdateAutoQueueToggleButton()
@@ -2767,6 +2941,12 @@ internal sealed class MainForm : Form
     {
         UpdateAutoQueueToggleButton();
         if (queueRuntimeLabel.IsDisposed) return;
+        if (appSettings.AutoQueueEnabled && appSettings.MashhadScheduledStartUtc is DateTime scheduledStart)
+        {
+            queueRuntimeLabel.Text = "● شروع پایش مشهد: " + FormatTehranDateTime(scheduledStart) + " (وقت تهران)";
+            queueRuntimeLabel.ForeColor = AppTheme.Amber;
+            return;
+        }
         if (activeApplicantId.HasValue)
         {
             ApplicantProfile? active = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == activeApplicantId.Value);
@@ -2832,6 +3012,12 @@ internal sealed class MainForm : Form
     {
         if (!appSettings.AutoQueueEnabled || queueProcessingBusy || !webReady || browser.CoreWebView2 == null || IsDisposed)
             return;
+        if (appSettings.MashhadScheduledStartUtc is DateTime scheduledStart && DateTime.UtcNow < scheduledStart.ToUniversalTime())
+        {
+            queueRuntimeLabel.Text = "● پایش مشهد منتظر ساعت " + FormatTehranDateTime(scheduledStart) + " تهران است.";
+            queueRuntimeLabel.ForeColor = AppTheme.Amber;
+            return;
+        }
 
         queueProcessingBusy = true;
         try
@@ -2864,8 +3050,11 @@ internal sealed class MainForm : Form
                 }
             }
 
-            ApplicantProfile? next = activeWaitingCapacity ?? profiles
-                .Where(p => p.Status is "در صف" or "در انتظار")
+            IEnumerable<ApplicantProfile> queuedProfiles = profiles
+                .Where(p => p.Status is "در صف" or "در انتظار");
+            if (appSettings.MashhadQueueMode)
+                queuedProfiles = queuedProfiles.Where(IsMashhadApplicant);
+            ApplicantProfile? next = activeWaitingCapacity ?? queuedProfiles
                 .OrderBy(p => p.CreatedAt)
                 .FirstOrDefault();
 
@@ -3060,6 +3249,17 @@ internal sealed class MainForm : Form
         bool captchaVisible = bool.TryParse(captchaRaw, out bool captchaPending) && captchaPending;
         if (captchaVisible)
         {
+            if (!captchaTimeoutNotified && submissionFlowOpenedUtc != DateTime.MinValue &&
+                DateTime.UtcNow - submissionFlowOpenedUtc >= TimeSpan.FromSeconds(8))
+            {
+                captchaTimeoutNotified = true;
+                const string timeoutNotice = "بیش از ۸ ثانیه از نمایش CAPTCHA گذشته است. برای ادامه، اپراتور می‌تواند در تب Chrome یا Firefox به‌صورت دستی صفحه را باز کند؛ هیچ ارسال یا تلاش CAPTCHA دیگری خودکار آغاز نمی‌شود.";
+                profile.LastResult = timeoutNotice;
+                SaveProfileObject(profile);
+                LocalData.Log("مهلت CAPTCHA", $"تأیید CAPTCHA برای پرونده {profile.Get("name")} پس از ۸ ثانیه هنوز کامل نشده است؛ عملیات خودکار متوقف و کنترل به اپراتور واگذار شد.");
+                ShowBalloon("CAPTCHA هنوز تأیید نشده", "بیش از ۸ ثانیه گذشته است؛ ادامه فقط با انتخاب دستی اپراتور انجام می‌شود.");
+                ReloadQueue();
+            }
             const string waitingMessage = "منتظر تکمیل و تأیید CAPTCHA توسط اپراتور هستیم؛ هیچ ارسال مجددی انجام نمی‌شود.";
             if (!string.Equals(profile.LastResult, waitingMessage, StringComparison.Ordinal))
             {
@@ -3747,6 +3947,7 @@ internal sealed class MainForm : Form
                     {
                         screenshotHelperLaunchedForCurrentCaptcha = false;
                         submissionFlowOpenedUtc = DateTime.UtcNow;
+                        captchaTimeoutNotified = false;
                         submissionResultWaitStartedUtc = DateTime.MinValue;
                         if (activeApplicantId.HasValue)
                         {
@@ -4210,6 +4411,7 @@ internal sealed class MainForm : Form
             routeTimer.Stop();
             clockTimer.Stop();
             queueTimer.Stop();
+            mashhadScheduleTimer.Stop();
             SetThreadExecutionState(EsContinuous);
             return;
         }
@@ -4221,7 +4423,7 @@ internal sealed class MainForm : Form
             tray.ShowBalloonTip(5000);
             return;
         }
-        routeTimer.Stop(); clockTimer.Stop(); queueTimer.Stop(); SetThreadExecutionState(EsContinuous);
+        routeTimer.Stop(); clockTimer.Stop(); queueTimer.Stop(); mashhadScheduleTimer.Stop(); SetThreadExecutionState(EsContinuous);
         LocalData.Log("برنامه", "برنامه به‌طور کامل بسته شد.");
     }
 
@@ -4229,7 +4431,7 @@ internal sealed class MainForm : Form
     {
         if (disposing)
         {
-            routeTimer.Dispose(); clockTimer.Dispose(); queueTimer.Dispose(); SetThreadExecutionState(EsContinuous);
+            routeTimer.Dispose(); clockTimer.Dispose(); queueTimer.Dispose(); mashhadScheduleTimer.Dispose(); SetThreadExecutionState(EsContinuous);
             tray.Visible = false; tray.Dispose(); browser.Dispose();
         }
         base.Dispose(disposing);
