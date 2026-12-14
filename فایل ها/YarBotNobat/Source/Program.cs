@@ -3261,7 +3261,7 @@ internal sealed class MainForm : Form
                 ReloadQueue();
             }
             const string waitingMessage = "منتظر تکمیل و تأیید CAPTCHA توسط اپراتور هستیم؛ هیچ ارسال مجددی انجام نمی‌شود.";
-            if (!string.Equals(profile.LastResult, waitingMessage, StringComparison.Ordinal))
+            if (!captchaTimeoutNotified && !string.Equals(profile.LastResult, waitingMessage, StringComparison.Ordinal))
             {
                 profile.LastResult = waitingMessage;
                 SaveProfileObject(profile);
