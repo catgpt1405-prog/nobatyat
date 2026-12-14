@@ -3966,13 +3966,15 @@ internal sealed class MainForm : Form
                     profileReady ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
             else
             {
-                ShowBalloon(profileReady ? "پرونده آماده بازبینی است" : "پرونده نیازمند بررسی است",
+                ShowBalloon(profileReady ? "پرونده آماده مرحله امنیتی است" : "پرونده نیازمند بررسی است",
                     profileReady
-                        ? "اطلاعات و مدرک آماده شد. برای بررسی ظرفیت، دکمه «بازکردن تأیید امنیتی» را خودتان بزنید؛ Submit و CAPTCHA خودکار انجام نمی‌شوند."
+                        ? "فرم آماده شد؛ دکمه رسمی ثبت یک‌بار برای نمایش CAPTCHA فعال می‌شود. حل و تأیید CAPTCHA فقط توسط اپراتور انجام می‌شود."
                         : "علت نقص یا خطا در پرونده ذخیره شد.");
-                // Do not call OpenCaptchaForCurrentFormAsync here. That method
-                // clicks the portal's official Submit button and must only be
-                // reached from the operator's explicit toolbar action.
+                // The queue may click the portal's official Submit button once per
+                // prepared attempt to request the portal's capacity/CAPTCHA response.
+                // CAPTCHA completion and all security confirmation remain manual.
+                if (profileReady)
+                    await OpenCaptchaForCurrentFormAsync(requireOperatorApproval: true);
             }
         }
         catch (Exception ex)
@@ -4057,6 +4059,16 @@ internal sealed class MainForm : Form
 
     private async Task<bool> OpenCaptchaForCurrentFormAsync(bool requireOperatorApproval = true)
     {
+        // Prevent a second official Submit click while the current attempt is
+        // awaiting CAPTCHA completion or a portal result.
+        if (activeApplicantId.HasValue && submissionFlowOpenedUtc != DateTime.MinValue)
+        {
+            browserStatus.Text = "تلاش جاری هنوز تعیین تکلیف نشده است؛ ارسال دوباره مسدود شد.";
+            if (requireOperatorApproval)
+                ShowBalloon("تلاش قبلی هنوز فعال است", "تا دریافت نتیجه CAPTCHA یا پاسخ ظرفیت، Submit دیگری انجام نمی‌شود.");
+            return false;
+        }
+
         if (!webReady || browser.CoreWebView2 == null)
         {
             browserStatus.Text = "مرورگر داخلی آماده نیست؛ دکمه رسمی زده نشد.";
