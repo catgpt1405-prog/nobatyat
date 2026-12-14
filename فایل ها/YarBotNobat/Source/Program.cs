@@ -1543,7 +1543,7 @@ internal sealed class MainForm : Form
     public MainForm(bool hidden)
     {
         startHidden = hidden;
-        Text = "یار بات نوبت | مدیریت هوشمند پرونده‌ها | نسخه ۲.۴.۶";
+        Text = "یار بات نوبت | مدیریت هوشمند پرونده‌ها | نسخه ۲.۴.۷";
         Width = 1400; Height = 900; MinimumSize = new Size(1040, 690);
         StartPosition = FormStartPosition.CenterScreen;
         RightToLeft = RightToLeft.Yes; RightToLeftLayout = true;
