@@ -2820,6 +2820,7 @@ internal sealed class MainForm : Form
         bool previous = appSettings.AutoQueueEnabled;
         bool previousMashhadMode = appSettings.MashhadQueueMode;
         bool previousMashhadStartReached = appSettings.MashhadStartReached;
+        string previousMashhadLastStartedDate = appSettings.MashhadLastStartedLocalDate;
         DateTime? previousSchedule = appSettings.MashhadScheduledStartUtc;
         appSettings.AutoQueueEnabled = !previous;
         try
@@ -2886,6 +2887,7 @@ internal sealed class MainForm : Form
             appSettings.AutoQueueEnabled = previous;
             appSettings.MashhadQueueMode = previousMashhadMode;
             appSettings.MashhadStartReached = previousMashhadStartReached;
+            appSettings.MashhadLastStartedLocalDate = previousMashhadLastStartedDate;
             appSettings.MashhadScheduledStartUtc = previousSchedule;
             try { AppSettingsStore.Save(appSettings); } catch { }
             if (previousSchedule.HasValue) mashhadScheduleTimer.Start(); else mashhadScheduleTimer.Stop();
