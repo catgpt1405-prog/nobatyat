@@ -1015,11 +1015,14 @@ internal sealed class YarBotAppSettings
     public bool AutoRunScreenshotWhenCaptchaOpens { get; set; } = true;
     // One-time migration prevents overwriting a path the user later selects in Settings.
     public bool ScreenshotVbsDefaultPathMigrated { get; set; }
-    // The background queue is opt-in for new installs and never activates the final Submit button.
+    // The queue may click the portal's official Submit button once to expose CAPTCHA;
+    // CAPTCHA completion and the resulting user decision remain manual.
     public bool AutoQueueEnabled { get; set; } = false;
     // A Mashhad queue waits for its daily start time in Tehran time.
     public bool MashhadQueueMode { get; set; } = false;
     public DateTime? MashhadScheduledStartUtc { get; set; }
+    // Remains true after the scheduled start so Mashhad applicants keep priority until drained.
+    public bool MashhadStartReached { get; set; } = false
     // Start the app in the notification area after the current Windows user signs in.
     public bool StartWithWindows { get; set; } = true;
     // Persisted so a restart never silently starts a second applicant while one is awaiting review.
@@ -1526,7 +1529,7 @@ internal sealed class MainForm : Form
     private readonly System.Windows.Forms.Timer clockTimer = new() { Interval = 1000 };
     private readonly System.Windows.Forms.Timer queueTimer = new() { Interval = 2000 };
     private readonly System.Windows.Forms.Timer mashhadScheduleTimer = new() { Interval = 100 };
-    private readonly System.Windows.Forms.Timer captchaAlarmTimer = new() { Interval = 5000 };
+    private readonly System.Windows.Forms.Timer captchaAlarmTimer = new() { Interval = 2000 };
     private bool webReady;
     private bool isSavingReceipt;
     private bool receiptSavedForCurrentPage;
@@ -1548,6 +1551,10 @@ internal sealed class MainForm : Form
         Font = AppTheme.Body; BackColor = AppTheme.Background;
         LocalData.Initialize();
         appSettings = AppSettingsStore.Load();
+        // Migration from 2.4.6: a null schedule with Mashhad mode enabled meant
+        // the scheduled start had already elapsed.
+        if (appSettings.MashhadQueueMode && !appSettings.MashhadScheduledStartUtc.HasValue)
+            appSettings.MashhadStartReached = true;
         RecoverQueueStateAfterRestart();
         if (appSettings.StartWithWindows && !IsStartupEnabled())
         {
@@ -2797,6 +2804,7 @@ internal sealed class MainForm : Form
     {
         bool previous = appSettings.AutoQueueEnabled;
         bool previousMashhadMode = appSettings.MashhadQueueMode;
+        bool previousMashhadStartReached = appSettings.MashhadStartReached;
         DateTime? previousSchedule = appSettings.MashhadScheduledStartUtc;
         appSettings.AutoQueueEnabled = !previous;
         try
@@ -2811,6 +2819,7 @@ internal sealed class MainForm : Form
                 // held until its scheduled Tehran-time start, even when both cities
                 // are present in the queue.
                 appSettings.MashhadQueueMode = pendingProfiles.Any(IsMashhadApplicant);
+                appSettings.MashhadStartReached = false;
                 appSettings.MashhadScheduledStartUtc = appSettings.MashhadQueueMode
                     ? GetNextMashhadStartUtc()
                     : null;
@@ -2819,6 +2828,7 @@ internal sealed class MainForm : Form
             {
                 appSettings.MashhadScheduledStartUtc = null;
                 appSettings.MashhadQueueMode = false;
+                appSettings.MashhadStartReached = false;
             }
 
             AppSettingsStore.Save(appSettings);
@@ -2858,6 +2868,7 @@ internal sealed class MainForm : Form
         {
             appSettings.AutoQueueEnabled = previous;
             appSettings.MashhadQueueMode = previousMashhadMode;
+            appSettings.MashhadStartReached = previousMashhadStartReached;
             appSettings.MashhadScheduledStartUtc = previousSchedule;
             try { AppSettingsStore.Save(appSettings); } catch { }
             if (previousSchedule.HasValue) mashhadScheduleTimer.Start(); else mashhadScheduleTimer.Stop();
@@ -2914,6 +2925,7 @@ internal sealed class MainForm : Form
 
         mashhadScheduleTimer.Stop();
         appSettings.MashhadScheduledStartUtc = null;
+        appSettings.MashhadStartReached = true;
         try
         {
             AppSettingsStore.Save(appSettings);
@@ -2921,6 +2933,7 @@ internal sealed class MainForm : Form
         catch (Exception ex)
         {
             appSettings.MashhadScheduledStartUtc = scheduledStart;
+            appSettings.MashhadStartReached = false;
             mashhadScheduleTimer.Start();
             LocalData.Log("خطای زمان‌بندی", "ثبت شروع زمان‌بندی‌شده مشهد ناموفق بود: " + ex.Message);
             return;
@@ -3025,6 +3038,32 @@ internal sealed class MainForm : Form
         try
         {
             List<ApplicantProfile> profiles = LocalData.LoadProfiles();
+            bool hasPendingMashhad = profiles.Any(p =>
+                IsMashhadApplicant(p) && (p.Status is "در صف" or "در انتظار" or "در انتظار ظرفیت"));
+
+            // Also schedule Mashhad applicants added after monitoring was already enabled.
+            if (hasPendingMashhad && !appSettings.MashhadQueueMode)
+            {
+                appSettings.MashhadQueueMode = true;
+                appSettings.MashhadStartReached = false;
+                appSettings.MashhadScheduledStartUtc = GetNextMashhadStartUtc();
+                try
+                {
+                    AppSettingsStore.Save(appSettings);
+                    mashhadScheduleTimer.Start();
+                    string localStart = FormatTehranDateTime(appSettings.MashhadScheduledStartUtc.Value);
+                    LocalData.Log("زمان‌بندی مشهد", "پرونده مشهد هنگام پایش فعال اضافه شد؛ شروع برای ساعت " + localStart + " تهران زمان‌بندی شد.");
+                    ShowBalloon("پرونده مشهد به صف اضافه شد", "شروع پایش مشهد در ساعت " + localStart + " به وقت تهران خواهد بود.");
+                }
+                catch (Exception ex)
+                {
+                    appSettings.MashhadQueueMode = false;
+                    appSettings.MashhadStartReached = false;
+                    appSettings.MashhadScheduledStartUtc = null;
+                    LocalData.Log("خطای زمان‌بندی", "زمان‌بندی مشهد برای پرونده تازه‌اضافه‌شده ذخیره نشد: " + ex.Message);
+                }
+            }
+
             ApplicantProfile? activeWaitingCapacity = null;
             if (activeApplicantId.HasValue)
             {
@@ -3053,8 +3092,12 @@ internal sealed class MainForm : Form
             }
 
             bool mashhadIsStillWaiting = appSettings.MashhadQueueMode
+                && !appSettings.MashhadStartReached
                 && appSettings.MashhadScheduledStartUtc is DateTime pendingMashhadStart
                 && DateTime.UtcNow < pendingMashhadStart.ToUniversalTime();
+
+            hasPendingMashhad = profiles.Any(p =>
+                IsMashhadApplicant(p) && (p.Status is "در صف" or "در انتظار" or "در انتظار ظرفیت"));
 
             if (mashhadIsStillWaiting && activeWaitingCapacity != null && IsMashhadApplicant(activeWaitingCapacity))
             {
@@ -3064,10 +3107,35 @@ internal sealed class MainForm : Form
                 activeWaitingCapacity = null;
             }
 
+            // At 03:29:23 Tehran time, release a Zahedan applicant only when it is
+            // merely waiting for capacity; never interrupt an active CAPTCHA/review flow.
+            if (!mashhadIsStillWaiting
+                && appSettings.MashhadQueueMode
+                && appSettings.MashhadStartReached
+                && hasPendingMashhad
+                && activeWaitingCapacity != null
+                && !IsMashhadApplicant(activeWaitingCapacity))
+            {
+                SetActiveApplicant(null);
+                activeWaitingCapacity = null;
+                LocalData.Log("اولویت صف", "زمان مشهد رسید؛ پرونده زاهدانِ منتظر ظرفیت بدون حذف از صف کنار رفت تا پرونده‌های مشهد بررسی شوند.");
+            }
+
+            // Once the Mashhad backlog is drained, return to the ordinary FIFO queue.
+            if (appSettings.MashhadQueueMode && appSettings.MashhadStartReached && !hasPendingMashhad)
+            {
+                appSettings.MashhadQueueMode = false;
+                appSettings.MashhadStartReached = false;
+                try { AppSettingsStore.Save(appSettings); }
+                catch (Exception ex) { LocalData.Log("تنظیمات", "پاک‌سازی وضعیت اولویت مشهد ناموفق بود: " + ex.Message); }
+            }
+
             IEnumerable<ApplicantProfile> queuedProfiles = profiles
                 .Where(p => p.Status is "در صف" or "در انتظار" or "در انتظار ظرفیت");
             if (mashhadIsStillWaiting)
                 queuedProfiles = queuedProfiles.Where(p => !IsMashhadApplicant(p));
+            else if (appSettings.MashhadQueueMode && appSettings.MashhadStartReached && hasPendingMashhad)
+                queuedProfiles = queuedProfiles.Where(IsMashhadApplicant);
 
             ApplicantProfile? next = activeWaitingCapacity ?? queuedProfiles
                 .OrderBy(p => p.CreatedAt)
@@ -3269,15 +3337,13 @@ internal sealed class MainForm : Form
         bool submissionHasWaitedEightSeconds = submissionFlowOpenedUtc != DateTime.MinValue
             && DateTime.UtcNow - submissionFlowOpenedUtc >= TimeSpan.FromSeconds(8);
 
-        // Audible fallback also runs when the DOM detector misses a CAPTCHA
-        // or the challenge is hidden inside a frame. It never submits or retries.
-        if (captchaVisible || (submissionHasWaitedEightSeconds && !captchaTimeoutNotified))
+        // Start the repeating alarm eight seconds after the official click, whether
+        // or not the page's CAPTCHA DOM is detectable. This never submits or retries.
+        bool operatorActionStillPending = captchaVisible || submissionResultWaitStartedUtc != DateTime.MinValue;
+        if (submissionHasWaitedEightSeconds && operatorActionStillPending && !captchaAlarmTimer.Enabled)
         {
-            if (!captchaAlarmTimer.Enabled)
-            {
-                SystemSounds.Exclamation.Play();
-                captchaAlarmTimer.Start();
-            }
+            SystemSounds.Exclamation.Play();
+            captchaAlarmTimer.Start();
         }
 
         if (!captchaTimeoutNotified && submissionHasWaitedEightSeconds)
@@ -3306,10 +3372,16 @@ internal sealed class MainForm : Form
             return;
         }
 
-        // Start the response window only after the CAPTCHA dialog has closed. This
-        // avoids timing out while the operator is still solving the challenge.
+        // If a detected CAPTCHA has closed, stop the wake-up alarm and begin
+        // watching the portal response. If CAPTCHA detection failed, the alarm
+        // remains active while the response is unresolved.
         if (submissionResultWaitStartedUtc == DateTime.MinValue)
         {
+            if (captchaAlarmTimer.Enabled)
+            {
+                captchaAlarmTimer.Stop();
+                LocalData.Log("هشدار CAPTCHA", "عنصر CAPTCHA بسته شد؛ هشدار تکراری متوقف و پاسخ سامانه بررسی می‌شود.");
+            }
             submissionResultWaitStartedUtc = DateTime.UtcNow;
             profile.LastResult = "CAPTCHA بسته شد؛ در انتظار پاسخ نهایی سامانه هستیم.";
             SaveProfileObject(profile);
@@ -3953,6 +4025,12 @@ internal sealed class MainForm : Form
             {
                 case "SUBMIT_CLICKED_CHECK_CAPTCHA":
                 {
+                    // Start the operator's eight-second wake-up window immediately
+                    // after the official click, before the best-effort DOM detection.
+                    submissionFlowOpenedUtc = DateTime.UtcNow;
+                    captchaTimeoutNotified = false;
+                    submissionResultWaitStartedUtc = DateTime.MinValue;
+
                     // Give the portal time to create/show its CAPTCHA modal after
                     // the official click, then launch the user's notification script.
                     bool captchaVisible = false;
@@ -3985,9 +4063,6 @@ internal sealed class MainForm : Form
                     if (captchaVisible)
                     {
                         screenshotHelperLaunchedForCurrentCaptcha = false;
-                        submissionFlowOpenedUtc = DateTime.UtcNow;
-                        captchaTimeoutNotified = false;
-                        submissionResultWaitStartedUtc = DateTime.MinValue;
                         if (activeApplicantId.HasValue)
                         {
                             ApplicantProfile? active = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == activeApplicantId.Value);
@@ -4005,7 +4080,6 @@ internal sealed class MainForm : Form
                         return true;
                     }
                     screenshotHelperLaunchedForCurrentCaptcha = false;
-                    submissionFlowOpenedUtc = DateTime.UtcNow;
                     submissionResultWaitStartedUtc = DateTime.UtcNow;
                     if (activeApplicantId.HasValue)
                     {
