@@ -1022,7 +1022,7 @@ internal sealed class YarBotAppSettings
     public bool MashhadQueueMode { get; set; } = false;
     public DateTime? MashhadScheduledStartUtc { get; set; }
     // Remains true after the scheduled start so Mashhad applicants keep priority until drained.
-    public bool MashhadStartReached { get; set; } = false
+    public bool MashhadStartReached { get; set; } = false;
     // Start the app in the notification area after the current Windows user signs in.
     public bool StartWithWindows { get; set; } = true;
     // Persisted so a restart never silently starts a second applicant while one is awaiting review.
