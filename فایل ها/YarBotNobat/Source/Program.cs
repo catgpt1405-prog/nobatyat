@@ -3346,7 +3346,7 @@ internal sealed class MainForm : Form
             captchaAlarmTimer.Start();
         }
 
-        if (!captchaTimeoutNotified && submissionHasWaitedEightSeconds)
+        if (!captchaTimeoutNotified && submissionHasWaitedEightSeconds && operatorActionStillPending)
         {
             captchaTimeoutNotified = true;
             string timeoutNotice = captchaVisible
