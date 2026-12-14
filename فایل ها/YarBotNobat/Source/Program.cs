@@ -5,6 +5,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Globalization;
+using System.Media;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -106,7 +107,7 @@ internal static class FormSchema
         new("email_address", "ایمیل", false, "email"),
         new("post_address", "آدرس پوستی"),
         new("team", "محل ثبت‌نام", true, "select", Choice(("زاهدان", "team2"), ("مشهد", "team3"))),
-        new("team2_detail", "نوع سند برای زاهدان", false, "select", Choice(("پاسپورت خانوار", "foreign"))),
+        new("team2_detail", "نوع سند برای زاهدان", false, "select", Choice(("پاسپورت خانوار (دارای نوبت کفالت)", "foreign"))),
         new("team3_detail", "نوع سند برای مشهد", false, "select", Choice(
             ("پاسپورت خانوار (دارای نوبت کفالت)", "foreign"), ("کارت آمایش", "foreign"),
             ("برگه سرشماری", "foreign"), ("پاسپورت اقامت", "foreign"))),
@@ -406,7 +407,7 @@ internal static class ExcelApplicantService
         AddListValidation(validations, headers, "occupation", "شغل آزاد,کارگر ماهر,بیکار,دیگر", "وظیفه", "یکی از گزینه‌ها را انتخاب کنید.");
         AddListValidation(validations, headers, "marital_status", "متأهل,مجرد", "حالت مدنی", "یکی از گزینه‌ها را انتخاب کنید.");
         AddListValidation(validations, headers, "team", "زاهدان,مشهد", "محل ثبت‌نام", "محل موردنظر را انتخاب کنید.");
-        AddListValidation(validations, headers, "team2_detail", "پاسپورت خانوار", "نوع سند زاهدان", "نوع سند را انتخاب کنید.");
+        AddListValidation(validations, headers, "team2_detail", "پاسپورت خانوار (دارای نوبت کفالت)", "نوع سند زاهدان", "نوع سند را انتخاب کنید.");
         AddListValidation(validations, headers, "team3_detail", "پاسپورت خانوار (دارای نوبت کفالت),کارت آمایش,برگه سرشماری,پاسپورت اقامت", "نوع سند مشهد", "نوع سند را انتخاب کنید.");
         AddListValidation(validations, headers, "وضعیت پرونده", "پیش‌نویس,در صف,در انتظار,نیازمند بررسی", "وضعیت پرونده", "وضعیت اولیه پرونده را انتخاب کنید.");
 
@@ -1009,13 +1010,21 @@ internal static class LocalData
 
 internal sealed class YarBotAppSettings
 {
-    // Default to the exact script location supplied by the user.
-    public string ScreenshotVbsPath { get; set; } = @"C:\Users\feres\Desktop\Run.vbs";
+    // Resolve the current Windows user's Desktop instead of hard-coding another account name.
+    public string ScreenshotVbsPath { get; set; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Run.vbs");
     public bool AutoRunScreenshotWhenCaptchaOpens { get; set; } = true;
     // One-time migration prevents overwriting a path the user later selects in Settings.
     public bool ScreenshotVbsDefaultPathMigrated { get; set; }
-    // Queue preparation is enabled by default; it only prefills one profile at a time.
-    public bool AutoQueueEnabled { get; set; } = true;
+    // The queue may click the portal's official Submit button once to expose CAPTCHA;
+    // CAPTCHA completion and the resulting user decision remain manual.
+    public bool AutoQueueEnabled { get; set; } = false;
+    // A Mashhad queue waits for its daily start time in Tehran time.
+    public bool MashhadQueueMode { get; set; } = false;
+    public DateTime? MashhadScheduledStartUtc { get; set; }
+    // Legacy marker retained for settings compatibility.
+    public bool MashhadStartReached { get; set; } = false;
+    // Tehran-local date of the last daily Mashhad start, formatted yyyy-MM-dd.
+    public string MashhadLastStartedLocalDate { get; set; } = "";
     // Start the app in the notification area after the current Windows user signs in.
     public bool StartWithWindows { get; set; } = true;
     // Persisted so a restart never silently starts a second applicant while one is awaiting review.
@@ -1426,12 +1435,14 @@ internal sealed class ExcelImportPreviewForm : Form
 
 internal sealed class MainForm : Form
 {
-    private const string OfficialUrl = "http://ivsf.gsia.gov.af/appointment_form";
+    private const string OfficialUrl = "https://ivsf.gsia.gov.af/appointment_form";
     private const string ReceiptPath = "/appointmetn_teckit";
     private const uint EsContinuous = 0x80000000;
     private const uint EsSystemRequired = 0x00000001;
-    private const int AvailabilityProbeIntervalSeconds = 2;
-    private const int RefreshAfterAvailabilityChecks = 15;
+    private const int AvailabilityProbeIntervalSeconds = 30;
+    private const int SubmissionResultProbeIntervalSeconds = 2;
+    private const int SubmissionResultTimeoutSeconds = 90;
+    private const int RefreshAfterAvailabilityChecks = 10;
     private const byte VkLWin = 0x5B;
     private const byte VkR = 0x52;
     private const byte VkControl = 0x11;
@@ -1502,25 +1513,29 @@ internal sealed class MainForm : Form
     private readonly CheckBox startupCheck = new() { Text = "اجرای خودکار هنگام ورود به ویندوز", AutoSize = true, ForeColor = AppTheme.Text, Font = AppTheme.Body };
     private readonly TextBox screenshotVbsPathBox = new() { Font = AppTheme.Body, BorderStyle = BorderStyle.FixedSingle, RightToLeft = RightToLeft.No };
     private readonly CheckBox autoRunScreenshotCheck = new() { Text = "اجرای خودکار اسکرین‌شات پس از کلیک دکمه رسمی", AutoSize = true, ForeColor = AppTheme.Text, Font = AppTheme.Body };
-    private readonly Button autoQueueToggleButton = new() { Width = 158, Height = 38, FlatStyle = FlatStyle.Flat, Font = new Font("Segoe UI", 9, FontStyle.Bold), ForeColor = Color.White, Cursor = Cursors.Hand };
+    private readonly Button autoQueueToggleButton = new() { Width = 185, Height = 38, FlatStyle = FlatStyle.Flat, Font = new Font("Segoe UI", 9, FontStyle.Bold), ForeColor = Color.White, Cursor = Cursors.Hand };
     private readonly Label queueRuntimeLabel = new() { AutoSize = true, ForeColor = AppTheme.Green, Font = AppTheme.Small };
     private YarBotAppSettings appSettings = new();
     private bool screenshotHelperLaunchedForCurrentCaptcha;
-    private bool lastSubmitNeedsCaptcha;
     private bool queueProcessingBusy;
     private DateTime lastAvailabilityProbeUtc = DateTime.MinValue;
     private int unavailableCheckCount;
     private string lastAvailabilityLogState = "";
     private DateTime lastAvailabilitySummaryLogUtc = DateTime.MinValue;
     private DateTime submissionFlowOpenedUtc = DateTime.MinValue;
+    private DateTime submissionResultWaitStartedUtc = DateTime.MinValue;
+    private bool captchaTimeoutNotified;
     private DateTime lastPowerRequestUtc = DateTime.MinValue;
     private readonly NotifyIcon tray = new() { Icon = SystemIcons.Application, Text = "یار بات نوبت", Visible = true };
-    private readonly System.Windows.Forms.Timer routeTimer = new() { Interval = 2000 };
+    private readonly System.Windows.Forms.Timer routeTimer = new() { Interval = 5000 };
     private readonly System.Windows.Forms.Timer clockTimer = new() { Interval = 1000 };
-    private readonly System.Windows.Forms.Timer queueTimer = new() { Interval = 1000 };
+    private readonly System.Windows.Forms.Timer queueTimer = new() { Interval = 2000 };
+    private readonly System.Windows.Forms.Timer mashhadScheduleTimer = new() { Interval = 100 };
+    private readonly System.Windows.Forms.Timer captchaAlarmTimer = new() { Interval = 2000 };
     private bool webReady;
     private bool isSavingReceipt;
     private bool receiptSavedForCurrentPage;
+    private bool receiptReturnNavigationPending;
     private bool exitRequested;
     private string? lastSavedUrl;
     private DateTime receiptRetryAfter = DateTime.MinValue;
@@ -1530,7 +1545,7 @@ internal sealed class MainForm : Form
     public MainForm(bool hidden)
     {
         startHidden = hidden;
-        Text = "یار بات نوبت | مدیریت هوشمند پرونده‌ها | نسخه ۲.۳.۲";
+        Text = "یار بات نوبت | مدیریت هوشمند پرونده‌ها | نسخه ۲.۴.۸";
         Width = 1400; Height = 900; MinimumSize = new Size(1040, 690);
         StartPosition = FormStartPosition.CenterScreen;
         RightToLeft = RightToLeft.Yes; RightToLeftLayout = true;
@@ -1538,6 +1553,18 @@ internal sealed class MainForm : Form
         Font = AppTheme.Body; BackColor = AppTheme.Background;
         LocalData.Initialize();
         appSettings = AppSettingsStore.Load();
+        // Migrate older one-shot Mashhad schedules to a recurring daily schedule.
+        // If the previous version had already fired today's event, preserve that
+        // fact so restarting cannot trigger a duplicate cycle on the same day.
+        if (appSettings.MashhadQueueMode && !appSettings.MashhadScheduledStartUtc.HasValue)
+        {
+            if (appSettings.MashhadStartReached && string.IsNullOrWhiteSpace(appSettings.MashhadLastStartedLocalDate))
+                appSettings.MashhadLastStartedLocalDate = GetTehranDateKey(DateTime.UtcNow);
+            appSettings.MashhadScheduledStartUtc = GetNextMashhadStartUtc();
+            appSettings.MashhadStartReached = false;
+            try { AppSettingsStore.Save(appSettings); }
+            catch (Exception ex) { LocalData.Log("زمان‌بندی مشهد", "مهاجرت زمان‌بندی روزانه ذخیره نشد: " + ex.Message); }
+        }
         RecoverQueueStateAfterRestart();
         if (appSettings.StartWithWindows && !IsStartupEnabled())
         {
@@ -1553,7 +1580,7 @@ internal sealed class MainForm : Form
         }
         if (!appSettings.ScreenshotVbsDefaultPathMigrated)
         {
-            appSettings.ScreenshotVbsPath = @"C:\Users\feres\Desktop\Run.vbs";
+            appSettings.ScreenshotVbsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Run.vbs");
             appSettings.AutoRunScreenshotWhenCaptchaOpens = true;
             appSettings.ScreenshotVbsDefaultPathMigrated = true;
             try
@@ -1568,7 +1595,7 @@ internal sealed class MainForm : Form
         }
         else if (string.IsNullOrWhiteSpace(appSettings.ScreenshotVbsPath))
         {
-            appSettings.ScreenshotVbsPath = @"C:\Users\feres\Desktop\Run.vbs";
+            appSettings.ScreenshotVbsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Run.vbs");
         }
         autoQueueToggleButton.FlatAppearance.BorderSize = 0;
         autoQueueToggleButton.Click += (_, _) => ToggleAutoQueue();
@@ -1579,11 +1606,22 @@ internal sealed class MainForm : Form
         clockTimer.Tick += (_, _) => UpdateClock();
         clockTimer.Start();
         queueTimer.Tick += async (_, _) => await AutoQueueTickAsync();
-        if (appSettings.AutoQueueEnabled) queueTimer.Start();
+        mashhadScheduleTimer.Tick += (_, _) => CheckMashhadScheduledStart();
+        captchaAlarmTimer.Tick += (_, _) => SystemSounds.Exclamation.Play();
+        if (appSettings.AutoQueueEnabled)
+        {
+            queueTimer.Start();
+            if (appSettings.MashhadQueueMode)
+            {
+                if (!appSettings.MashhadScheduledStartUtc.HasValue)
+                    appSettings.MashhadScheduledStartUtc = GetNextMashhadStartUtc();
+                mashhadScheduleTimer.Start();
+            }
+        }
         UpdateQueueRuntimeStatus();
         Shown += async (_, _) =>
         {
-            KeepWindowsAwake();
+            if (appSettings.AutoQueueEnabled) KeepWindowsAwake(); else ReleaseWindowsAwake();
             ShowPage("browser");
             await InitializeBrowserAsync();
             if (startHidden) Hide();
@@ -1631,7 +1669,7 @@ internal sealed class MainForm : Form
         var footer = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.Sidebar };
         footer.Controls.Add(new Label { Text = "سامانه هدف", ForeColor = AppTheme.SidebarMuted, Font = AppTheme.Small, AutoSize = true, Location = new Point(8, 6) });
         footer.Controls.Add(new Label { Text = "ivsf.gsia.gov.af", ForeColor = Color.White, Font = new Font("Segoe UI", 10, FontStyle.Bold), AutoSize = true, Location = new Point(8, 27) });
-        footer.Controls.Add(new Label { Text = "نسخه ۲.۳.۴", ForeColor = AppTheme.SidebarMuted, Font = new Font("Segoe UI", 8, FontStyle.Regular), AutoSize = true, Location = new Point(8, 49) });
+        footer.Controls.Add(new Label { Text = "نسخه ۲.۴.۳", ForeColor = AppTheme.SidebarMuted, Font = new Font("Segoe UI", 8, FontStyle.Regular), AutoSize = true, Location = new Point(8, 49) });
 
         var sections = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, BackColor = AppTheme.Sidebar };
         sections.RowStyles.Add(new RowStyle(SizeType.Absolute, 112));
@@ -1909,8 +1947,10 @@ internal sealed class MainForm : Form
         AddGridColumn(applicantsGrid, "Status", "وضعیت", 12);
         AddGridColumn(applicantsGrid, "Note", "یادداشت", 18);
         AddGridColumn(applicantsGrid, "Error", "آخرین خطا / نتیجه", 22);
-        if (applicantsGrid.Columns["Note"] != null) applicantsGrid.Columns["Note"].DefaultCellStyle.WrapMode = DataGridViewTriState.True;
-        if (applicantsGrid.Columns["Error"] != null) applicantsGrid.Columns["Error"].DefaultCellStyle.WrapMode = DataGridViewTriState.True;
+        if (applicantsGrid.Columns["Note"] is DataGridViewColumn noteColumn)
+            noteColumn.DefaultCellStyle.WrapMode = DataGridViewTriState.True;
+        if (applicantsGrid.Columns["Error"] is DataGridViewColumn errorColumn)
+            errorColumn.DefaultCellStyle.WrapMode = DataGridViewTriState.True;
         applicantsGrid.CellDoubleClick -= ApplicantsGridCellDoubleClick;
         applicantsGrid.CellDoubleClick += ApplicantsGridCellDoubleClick;
         page.Controls.Add(applicantsGrid, 0, 1);
@@ -1937,10 +1977,7 @@ internal sealed class MainForm : Form
         info.Paint += (_, e) => DrawCardBorder(info, e.Graphics);
         info.Controls.Add(new Label { Text = "صف متقاضیان", Font = new Font("Segoe UI", 11, FontStyle.Bold), ForeColor = AppTheme.Text, AutoSize = true, Location = new Point(14, 8) });
         info.Controls.Add(new Label { Text = "پرونده‌ها را از فهرست به صف اضافه کنید؛ شروع و توقف صف، اطلاعات ذخیره‌شده را تغییر نمی‌دهد.", Font = AppTheme.Small, ForeColor = AppTheme.Muted, AutoSize = true, Location = new Point(15, 35) });
-        autoQueueToggleButton.Location = new Point(14, 76);
-        info.Controls.Add(autoQueueToggleButton);
-        queueRuntimeLabel.Location = new Point(184, 86);
-        info.Controls.Add(queueRuntimeLabel);
+        info.Controls.Add(new Label { Text = "شروع و توقف پایش از بخش «مرورگر داخلی» انجام می‌شود.", Font = AppTheme.Small, ForeColor = AppTheme.Muted, AutoSize = true, Location = new Point(14, 72) });
         UpdateAutoQueueToggleButton();
         var actions = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = false, AutoSize = true, Anchor = AnchorStyles.Top | AnchorStyles.Right };
         actions.Controls.Add(MakeButton("انتخاب از فهرست پرونده‌ها", false, 185, (_, _) => ShowPage("applicants")));
@@ -1950,7 +1987,6 @@ internal sealed class MainForm : Form
         info.Resize += (_, _) =>
         {
             actions.Location = new Point(Math.Max(330, info.ClientSize.Width - actions.Width - 8), 10);
-            queueRuntimeLabel.MaximumSize = new Size(Math.Max(170, info.ClientSize.Width - 210), 0);
         };
         page.Controls.Add(info, 0, 0);
         StyleGrid(queueGrid); queueGrid.Columns.Clear();
@@ -1963,7 +1999,7 @@ internal sealed class MainForm : Form
         AddGridColumn(queueGrid, "Note", "یادداشت", 18);
         AddGridColumn(queueGrid, "Error", "آخرین خطا / نتیجه", 24);
         page.Controls.Add(queueGrid, 0, 1);
-        page.Controls.Add(new Label { Text = "هر بار فقط یک پرونده در یک نشست مرورگر پردازش می‌شود. پس از خطای پرونده، علت در پرونده ثبت و مورد بعدی آماده می‌شود. در صورت پیام تکمیل ظرفیت، همان پرونده در انتظار ظرفیت می‌ماند و هر چهار بررسی یک‌بار صفحه تازه‌سازی می‌شود. CAPTCHA طبق کنترل رسمی سامانه نیازمند تأیید معتبر است.", Dock = DockStyle.Fill, ForeColor = AppTheme.Muted, Font = AppTheme.Small, TextAlign = ContentAlignment.MiddleRight }, 0, 2);
+        page.Controls.Add(new Label { Text = "هر بار فقط یک پرونده در همان نشست مرورگر آماده می‌شود. خطای شخصی پرونده ثبت و آن پرونده برای بررسی جدا می‌شود؛ خطای سراسری سامانه با آدرس ثبت و همان پرونده در انتظار می‌ماند. پایش کم‌فشار هر ۳۰ ثانیه و تازه‌سازی حدود هر ۵ دقیقه انجام می‌شود. CAPTCHA و مرحله نهایی فقط با تأیید انسانی ادامه می‌یابد.", Dock = DockStyle.Fill, ForeColor = AppTheme.Muted, Font = AppTheme.Small, TextAlign = ContentAlignment.MiddleRight }, 0, 2);
         ReloadQueue();
         return page;
     }
@@ -1971,18 +2007,143 @@ internal sealed class MainForm : Form
     private Control BuildBrowserPage()
     {
         var page = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = new Padding(0, 6, 4, 8), BackColor = AppTheme.Background };
-        page.RowStyles.Add(new RowStyle(SizeType.Absolute, 88));
+        page.RowStyles.Add(new RowStyle(SizeType.Absolute, 120));
         page.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         var toolbar = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = true, BackColor = AppTheme.Background, AutoScroll = true };
         toolbar.Controls.Add(MakeButton("بازکردن فرم رسمی", true, 150, async (_, _) => await NavigateOfficialAsync()));
+        toolbar.Controls.Add(MakeButton("صفحه جاری در Chrome", false, 155, (_, _) =>
+            OpenExternalBrowser("chrome.exe", "Google Chrome", "")));
+        toolbar.Controls.Add(MakeButton("صفحه جاری در Firefox", false, 155, (_, _) =>
+            OpenExternalBrowser("firefox.exe", "Mozilla Firefox", "")));
         toolbar.Controls.Add(MakeButton("تکمیل پرونده انتخاب‌شده", false, 190, async (_, _) => await FillSelectedProfileAsync()));
         toolbar.Controls.Add(MakeButton("بازکردن تأیید امنیتی", true, 170, async (_, _) => await OpenCaptchaForCurrentFormAsync()));
         toolbar.Controls.Add(MakeButton("ذخیره دستی رسید", false, 140, async (_, _) => await SaveCurrentPageManuallyAsync()));
         toolbar.Controls.Add(MakeButton("راهنمای ارسال", false, 125, (_, _) => ShowSubmitGuidance()));
+        toolbar.Controls.Add(autoQueueToggleButton);
+        toolbar.Controls.Add(queueRuntimeLabel);
         toolbar.Controls.Add(browserStatus);
+        UpdateAutoQueueToggleButton();
+        UpdateQueueRuntimeStatus();
         page.Controls.Add(toolbar, 0, 0);
-        browser.Margin = new Padding(0); page.Controls.Add(browser, 0, 1);
+
+        var views = new TabControl { Dock = DockStyle.Fill, RightToLeft = RightToLeft.Yes, RightToLeftLayout = true };
+        var primaryTab = new TabPage("نمای اصلی (کنترل صف)") { BackColor = AppTheme.Surface };
+        browser.Margin = new Padding(0);
+        primaryTab.Controls.Add(browser);
+        views.TabPages.Add(primaryTab);
+        views.TabPages.Add(CreateExternalBrowserTab("نمای دوم | Google Chrome", "Google Chrome", "chrome.exe"));
+        views.TabPages.Add(CreateExternalBrowserTab("نمای سوم | Mozilla Firefox", "Mozilla Firefox", "firefox.exe"));
+        page.Controls.Add(views, 0, 1);
         return page;
+    }
+
+    private TabPage CreateExternalBrowserTab(string title, string browserName, string executableName)
+    {
+        var tab = new TabPage(title) { BackColor = AppTheme.Surface };
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, BackColor = AppTheme.Surface, Padding = new Padding(12) };
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+        var addressBar = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Padding = new Padding(4) };
+        var address = new TextBox
+        {
+            Width = 560,
+            Height = 28,
+            Font = AppTheme.Body,
+            RightToLeft = RightToLeft.No,
+            PlaceholderText = "نشانی HTTP یا HTTPS؛ خالی باشد صفحه مرورگر اصلی باز می‌شود"
+        };
+        var open = MakeButton("بازکردن دستی در " + browserName, true, 190, (_, _) =>
+            OpenExternalBrowser(executableName, browserName, address.Text));
+        addressBar.Controls.Add(address);
+        addressBar.Controls.Add(open);
+
+        var note = new Label
+        {
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.TopRight,
+            Font = AppTheme.Body,
+            ForeColor = AppTheme.Muted,
+            Padding = new Padding(12),
+            Text = browserName + " به‌صورت برنامه مستقل ویندوز باز می‌شود. انتقال صفحه و ادامه کار فقط با انتخاب اپراتور انجام می‌شود؛ این نما CAPTCHA یا ارسال نهایی را خودکار تکرار نمی‌کند."
+        };
+
+        layout.Controls.Add(addressBar, 0, 0);
+        layout.Controls.Add(note, 0, 1);
+        tab.Controls.Add(layout);
+        return tab;
+    }
+
+    private void OpenExternalBrowser(string executableName, string browserName, string requestedAddress)
+    {
+        string target = requestedAddress.Trim();
+        if (string.IsNullOrWhiteSpace(target))
+            target = browser.Source?.ToString() ?? OfficialUrl;
+
+        if (!Uri.TryCreate(target, UriKind.Absolute, out Uri? uri) ||
+            (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+        {
+            MessageBox.Show("فقط نشانی کامل HTTP یا HTTPS مجاز است.", "نشانی نامعتبر", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        try
+        {
+            string executable = FindExternalBrowserExecutable(executableName) ?? executableName;
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = executable,
+                Arguments = "\"" + uri.AbsoluteUri + "\"",
+                UseShellExecute = true
+            });
+            LocalData.Log("مرورگر خارجی", $"اپراتور صفحه {uri.Host} را برای ادامه دستی در {browserName} باز کرد.");
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(
+                $"بازکردن {browserName} ناموفق بود. مطمئن شوید مرورگر نصب است.\n{ex.Message}",
+                "مرورگر نصب نیست یا اجرا نشد",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
+        }
+    }
+
+    private static string? FindExternalBrowserExecutable(string executableName)
+    {
+        string[] registryPaths =
+        [
+            $@"Software\Microsoft\Windows\CurrentVersion\App Paths\{executableName}",
+            $@"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{executableName}",
+            $@"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\{executableName}"
+        ];
+
+        foreach (string registryPath in registryPaths)
+        {
+            using RegistryKey? userKey = Registry.CurrentUser.OpenSubKey(registryPath);
+            string? userPath = (userKey?.GetValue(null) as string)?.Trim('"');
+            if (!string.IsNullOrWhiteSpace(userPath) && File.Exists(userPath)) return userPath;
+
+            using RegistryKey? machineKey = Registry.LocalMachine.OpenSubKey(registryPath);
+            string? machinePath = (machineKey?.GetValue(null) as string)?.Trim('"');
+            if (!string.IsNullOrWhiteSpace(machinePath) && File.Exists(machinePath)) return machinePath;
+        }
+
+        string[] roots =
+        [
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+        ];
+        string relativePath = executableName.Equals("chrome.exe", StringComparison.OrdinalIgnoreCase)
+            ? Path.Combine("Google", "Chrome", "Application", "chrome.exe")
+            : Path.Combine("Mozilla Firefox", "firefox.exe");
+
+        foreach (string root in roots.Where(x => !string.IsNullOrWhiteSpace(x)))
+        {
+            string candidate = Path.Combine(root, relativePath);
+            if (File.Exists(candidate)) return candidate;
+        }
+        return null;
     }
 
     private Control BuildReceiptsPage()
@@ -2090,7 +2251,7 @@ internal sealed class MainForm : Form
                    "• اجرای خودکار هنگام ورود ویندوز فعال است و برنامه را پس از ورود کاربر به‌صورت پس‌زمینه اجرا می‌کند. روشن‌شدن پس از قطع برق به تنظیمات BIOS/UEFI بستگی دارد.\n" +
                    "• رسید در مرورگر داخلی پایش و پس از شناسایی ذخیره می‌شود.\n" +
                    "• Run.vbs از کل دسکتاپ تصویر می‌گیرد؛ تصویر ممکن است پنجره‌ها و اطلاعات دیگر را نیز شامل شود.\n" +
-                   "• هنگام پیام تکمیل ظرفیت، همان پرونده در انتظار می‌ماند؛ محتوای صفحه هر ۲ ثانیه بررسی می‌شود و در صورت ادامه نبود فرم، پس از حدود ۳۰ ثانیه یک‌بار صفحه تازه‌سازی می‌شود. این نسخه چند درخواست هم‌زمان یا پنجره‌های موازی نمی‌فرستد. CAPTCHA موجود در فرم ذخیره‌شده همچنان به تأیید معتبر نیاز دارد.",
+                   "• هنگام پیام تکمیل ظرفیت، همان پرونده در انتظار می‌ماند؛ DOM صفحه هر ۳۰ ثانیه بررسی می‌شود و در صورت آماده‌نشدن فرم، پس از حدود پنج دقیقه یک‌بار صفحه تازه‌سازی می‌شود. این نسخه از یک نشست مرورگر استفاده می‌کند و چند درخواست هم‌زمان یا پنجره‌های موازی نمی‌فرستد. CAPTCHA و مرحله نهایی فقط با تأیید انسانی ادامه می‌یابد.",
             AutoSize = true, MaximumSize = new Size(1050, 0), Location = new Point(22, 75),
             ForeColor = AppTheme.Text, Font = AppTheme.Body
         });
@@ -2435,7 +2596,8 @@ internal sealed class MainForm : Form
                 Note = ShortError(p.Note, 110)
             }).ToList();
         applicantsGrid.DataSource = new BindingList<ProfileGridRow>(rows);
-        if (applicantsGrid.Columns["Id"] != null) applicantsGrid.Columns["Id"].Visible = false;
+        if (applicantsGrid.Columns["Id"] is DataGridViewColumn applicantIdColumn)
+            applicantIdColumn.Visible = false;
         List<ApplicantProfile> allProfiles = LocalData.LoadProfiles();
         int waiting = allProfiles.Count(x => x.Status is "در صف" or "در انتظار" or "در انتظار ظرفیت" or "در حال تکمیل" or "آماده تأیید");
         int completed = allProfiles.Count(x => x.Status == "رسید ذخیره شد");
@@ -2447,8 +2609,9 @@ internal sealed class MainForm : Form
 
     private Guid? SelectedProfileId(DataGridView grid)
     {
-        if (grid.CurrentRow == null || grid.CurrentRow.Cells["Id"]?.Value == null) return null;
-        return Guid.TryParse(grid.CurrentRow.Cells["Id"].Value.ToString(), out Guid id) ? id : null;
+        DataGridViewRow? currentRow = grid.CurrentRow;
+        object? idValue = currentRow?.Cells["Id"]?.Value;
+        return Guid.TryParse(Convert.ToString(idValue), out Guid id) ? id : null;
     }
 
     private ApplicantProfile? GetSelectedProfile() => SelectedProfileId(applicantsGrid) is Guid id ? LocalData.LoadProfiles().FirstOrDefault(p => p.Id == id) : null;
@@ -2607,7 +2770,8 @@ internal sealed class MainForm : Form
             .OrderBy(p => p.Status == "آماده تأیید" ? 0 : p.Status == "در حال تکمیل" ? 1 : p.Status == "در صف" ? 2 : 3).ThenBy(p => p.CreatedAt)
             .Select(p => new ProfileGridRow { Id = p.Id.ToString(), Name = p.Get("name"), Surname = p.Get("surname"), Phone = p.Get("phone_number"), Place = p.Get("team") == "team3" ? "مشهد" : p.Get("team") == "team2" ? "زاهدان" : "—", Status = p.Status, Note = ShortError(p.Note, 110), Error = ShortError(string.IsNullOrWhiteSpace(p.LastError) ? p.LastResult : p.LastError, 120) }).ToList();
         queueGrid.DataSource = new BindingList<ProfileGridRow>(rows);
-        if (queueGrid.Columns["Id"] != null) queueGrid.Columns["Id"].Visible = false;
+        if (queueGrid.Columns["Id"] is DataGridViewColumn queueIdColumn)
+            queueIdColumn.Visible = false;
     }
 
     private void RecoverQueueStateAfterRestart()
@@ -2654,23 +2818,63 @@ internal sealed class MainForm : Form
     private void ToggleAutoQueue()
     {
         bool previous = appSettings.AutoQueueEnabled;
+        bool previousMashhadMode = appSettings.MashhadQueueMode;
+        bool previousMashhadStartReached = appSettings.MashhadStartReached;
+        string previousMashhadLastStartedDate = appSettings.MashhadLastStartedLocalDate;
+        DateTime? previousSchedule = appSettings.MashhadScheduledStartUtc;
         appSettings.AutoQueueEnabled = !previous;
         try
         {
-            AppSettingsStore.Save(appSettings);
             if (appSettings.AutoQueueEnabled)
             {
-                // Begin/resume the persisted queue. The timer only starts one worker at a time.
-                queueTimer.Start();
-                LocalData.Log("صف خودکار", "کاربر دکمه شروع خودکار را روشن کرد؛ صف فعال شد.");
-                ShowBalloon("صف خودکار روشن شد", "پایش فرم و آماده‌سازی ترتیبی پرونده‌ها آغاز شد.");
+                List<ApplicantProfile> pendingProfiles = LocalData.LoadProfiles()
+                    .Where(p => p.Status is "در صف" or "در انتظار" or "در انتظار ظرفیت")
+                    .ToList();
+
+                // Zahedan (team2) is processed immediately. Mashhad (team3) is
+                // held until its scheduled Tehran-time start, even when both cities
+                // are present in the queue.
+                appSettings.MashhadQueueMode = pendingProfiles.Any(IsMashhadApplicant);
+                appSettings.MashhadStartReached = false;
+                appSettings.MashhadLastStartedLocalDate = "";
+                appSettings.MashhadScheduledStartUtc = appSettings.MashhadQueueMode
+                    ? GetNextMashhadStartUtc()
+                    : null;
             }
             else
             {
-                // Stop future timer cycles; an operation already in progress is allowed to
-                // finish its current safe step so a profile is not left half-written.
+                appSettings.MashhadScheduledStartUtc = null;
+                appSettings.MashhadQueueMode = false;
+                appSettings.MashhadStartReached = false;
+                appSettings.MashhadLastStartedLocalDate = "";
+            }
+
+            AppSettingsStore.Save(appSettings);
+            if (appSettings.AutoQueueEnabled)
+            {
+                KeepWindowsAwake();
+                queueTimer.Start();
+                if (appSettings.MashhadScheduledStartUtc is DateTime scheduledStart)
+                {
+                    mashhadScheduleTimer.Start();
+                    string localStart = FormatTehranDateTime(scheduledStart);
+                    queueRuntimeLabel.Text = "● شروع پایش مشهد زمان‌بندی شد: " + localStart;
+                    LocalData.Log("زمان‌بندی مشهد", "شروع صف مشهد برای ساعت " + localStart + " به وقت تهران ذخیره شد.");
+                    ShowBalloon("پایش مشهد زمان‌بندی شد", "شروع چرخه در ساعت " + localStart + " به وقت تهران انجام می‌شود.");
+                }
+                else
+                {
+                    mashhadScheduleTimer.Stop();
+                    LocalData.Log("صف خودکار", "کاربر دکمه شروع خودکار را روشن کرد؛ صف فعال شد.");
+                    ShowBalloon("صف خودکار روشن شد", "پایش فرم و آماده‌سازی ترتیبی پرونده‌ها آغاز شد.");
+                }
+            }
+            else
+            {
+                ReleaseWindowsAwake();
+                mashhadScheduleTimer.Stop();
                 queueTimer.Stop();
-                LocalData.Log("صف خودکار", "کاربر دکمه توقف خودکار را زد؛ چرخه‌های بعدی متوقف شدند.");
+                LocalData.Log("صف خودکار", "کاربر دکمه توقف خودکار را زد؛ زمان‌بندی احتمالی مشهد لغو و چرخه‌های بعدی متوقف شدند.");
                 ShowBalloon("صف خودکار خاموش شد", queueProcessingBusy
                     ? "چرخه جاری در حال پایان امن است؛ پرونده جدیدی شروع نمی‌شود."
                     : "پرونده‌ها و اطلاعات ذخیره‌شده باقی می‌مانند.");
@@ -2681,8 +2885,130 @@ internal sealed class MainForm : Form
         catch (Exception ex)
         {
             appSettings.AutoQueueEnabled = previous;
+            appSettings.MashhadQueueMode = previousMashhadMode;
+            appSettings.MashhadStartReached = previousMashhadStartReached;
+            appSettings.MashhadLastStartedLocalDate = previousMashhadLastStartedDate;
+            appSettings.MashhadScheduledStartUtc = previousSchedule;
+            try { AppSettingsStore.Save(appSettings); } catch { }
+            if (previousSchedule.HasValue) mashhadScheduleTimer.Start(); else mashhadScheduleTimer.Stop();
             MessageBox.Show("ذخیره وضعیت شروع خودکار ناموفق بود:\n" + ex.Message, "خطا", MessageBoxButtons.OK, MessageBoxIcon.Error);
             UpdateAutoQueueToggleButton();
+        }
+    }
+
+    private static bool IsMashhadApplicant(ApplicantProfile profile) =>
+        string.Equals(profile.Get("team"), "team3", StringComparison.OrdinalIgnoreCase);
+
+    private static TimeZoneInfo GetTehranTimeZone()
+    {
+        try { return TimeZoneInfo.FindSystemTimeZoneById("Iran Standard Time"); }
+        catch (TimeZoneNotFoundException)
+        {
+            try { return TimeZoneInfo.FindSystemTimeZoneById("Asia/Tehran"); }
+            catch (TimeZoneNotFoundException)
+            {
+                return TimeZoneInfo.CreateCustomTimeZone("Asia/Tehran-Fallback", TimeSpan.FromHours(3.5), "Asia/Tehran", "Asia/Tehran");
+            }
+        }
+    }
+
+    private static DateTime GetNextMashhadStartUtc()
+    {
+        TimeZoneInfo tehran = GetTehranTimeZone();
+        DateTime nowTehran = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, tehran);
+        DateTime target = nowTehran.Date.AddHours(3).AddMinutes(29).AddSeconds(23);
+        if (nowTehran > target) target = target.AddDays(1);
+        return TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(target, DateTimeKind.Unspecified), tehran);
+    }
+
+    private static string GetTehranDateKey(DateTime utcDateTime)
+    {
+        DateTime utc = utcDateTime.Kind == DateTimeKind.Utc
+            ? utcDateTime
+            : DateTime.SpecifyKind(utcDateTime, DateTimeKind.Utc);
+        return TimeZoneInfo.ConvertTimeFromUtc(utc, GetTehranTimeZone())
+            .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+    }
+
+    private bool HasMashhadStartedToday() =>
+        !string.IsNullOrWhiteSpace(appSettings.MashhadLastStartedLocalDate)
+        && string.Equals(
+            appSettings.MashhadLastStartedLocalDate,
+            GetTehranDateKey(DateTime.UtcNow),
+            StringComparison.Ordinal);
+
+    private static string FormatTehranDateTime(DateTime utcDateTime)
+    {
+        DateTime utc = utcDateTime.Kind == DateTimeKind.Utc
+            ? utcDateTime
+            : DateTime.SpecifyKind(utcDateTime, DateTimeKind.Utc);
+        return TimeZoneInfo.ConvertTimeFromUtc(utc, GetTehranTimeZone()).ToString("yyyy/MM/dd HH:mm:ss", CultureInfo.InvariantCulture);
+    }
+
+    private void CheckMashhadScheduledStart()
+    {
+        if (!appSettings.AutoQueueEnabled || !appSettings.MashhadQueueMode)
+        {
+            mashhadScheduleTimer.Stop();
+            return;
+        }
+
+        if (appSettings.MashhadScheduledStartUtc is not DateTime scheduledStart)
+        {
+            // Repair a missing persisted next-run value without disabling recurrence.
+            appSettings.MashhadScheduledStartUtc = GetNextMashhadStartUtc();
+            try { AppSettingsStore.Save(appSettings); }
+            catch (Exception ex) { LocalData.Log("خطای زمان‌بندی", "ذخیره زمان بعدی مشهد ناموفق بود: " + ex.Message); }
+            return;
+        }
+
+        DateTime dueUtc = scheduledStart.Kind == DateTimeKind.Utc
+            ? scheduledStart
+            : DateTime.SpecifyKind(scheduledStart, DateTimeKind.Utc);
+        if (DateTime.UtcNow < dueUtc) return;
+
+        string todayKey = GetTehranDateKey(DateTime.UtcNow);
+        bool alreadyStartedToday = string.Equals(
+            appSettings.MashhadLastStartedLocalDate,
+            todayKey,
+            StringComparison.Ordinal);
+
+        DateTime? previousSchedule = appSettings.MashhadScheduledStartUtc;
+        string previousStartedDate = appSettings.MashhadLastStartedLocalDate;
+        bool previousLegacyFlag = appSettings.MashhadStartReached;
+
+        // Record today's event exactly once, then immediately arm tomorrow's run.
+        if (!alreadyStartedToday)
+        {
+            appSettings.MashhadLastStartedLocalDate = todayKey;
+            appSettings.MashhadStartReached = true;
+        }
+        appSettings.MashhadScheduledStartUtc = GetNextMashhadStartUtc();
+
+        try
+        {
+            AppSettingsStore.Save(appSettings);
+        }
+        catch (Exception ex)
+        {
+            appSettings.MashhadScheduledStartUtc = previousSchedule;
+            appSettings.MashhadLastStartedLocalDate = previousStartedDate;
+            appSettings.MashhadStartReached = previousLegacyFlag;
+            LocalData.Log("خطای زمان‌بندی", "ذخیره چرخه روزانه مشهد ناموفق بود: " + ex.Message);
+            return;
+        }
+
+        // Keep the timer alive for the next calendar day.
+        mashhadScheduleTimer.Start();
+
+        if (!alreadyStartedToday)
+        {
+            string localStart = FormatTehranDateTime(dueUtc);
+            string nextStart = FormatTehranDateTime(appSettings.MashhadScheduledStartUtc.Value);
+            LocalData.Log("زمان‌بندی مشهد", "چرخه روزانه مشهد در " + localStart + " تهران فعال شد؛ اجرای بعدی: " + nextStart + ".");
+            ShowBalloon("زمان پایش روزانه مشهد رسید", "چرخه امروز آغاز شد؛ اجرای بعدی فردا ساعت ۰۳:۲۹:۲۳ تهران است.");
+            queueRuntimeLabel.Text = "● پایش روزانه مشهد آغاز شد؛ اجرای بعدی: " + nextStart;
+            _ = AutoQueueTickAsync();
         }
     }
 
@@ -2690,19 +3016,28 @@ internal sealed class MainForm : Form
     {
         if (autoQueueToggleButton.IsDisposed) return;
         bool enabled = appSettings.AutoQueueEnabled;
-        autoQueueToggleButton.Text = enabled ? "■ توقف خودکار" : "▶ شروع خودکار";
+        autoQueueToggleButton.Text = enabled ? "■ توقف پایش" : "▶ شروع پایش ظرفیت";
         autoQueueToggleButton.BackColor = enabled ? Color.FromArgb(190, 45, 55) : AppTheme.Green;
         autoQueueToggleButton.ForeColor = Color.White;
         autoQueueToggleButton.FlatAppearance.MouseOverBackColor = enabled
             ? Color.FromArgb(155, 35, 45)
             : Color.FromArgb(12, 118, 78);
-        autoQueueToggleButton.AccessibleName = enabled ? "توقف پردازش خودکار صف" : "شروع پردازش خودکار صف";
+        autoQueueToggleButton.AccessibleName = enabled ? "توقف پایش ظرفیت سامانه" : "شروع پایش ظرفیت سامانه";
     }
 
     private void UpdateQueueRuntimeStatus()
     {
         UpdateAutoQueueToggleButton();
         if (queueRuntimeLabel.IsDisposed) return;
+        if (appSettings.AutoQueueEnabled && appSettings.MashhadQueueMode && appSettings.MashhadScheduledStartUtc is DateTime scheduledStart)
+        {
+            string caption = HasMashhadStartedToday()
+                ? "● پایش مشهد امروز آغاز شده؛ اجرای روزانه بعدی: "
+                : "● شروع پایش روزانه مشهد: ";
+            queueRuntimeLabel.Text = caption + FormatTehranDateTime(scheduledStart) + " (وقت تهران)";
+            queueRuntimeLabel.ForeColor = AppTheme.Amber;
+            return;
+        }
         if (activeApplicantId.HasValue)
         {
             ApplicantProfile? active = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == activeApplicantId.Value);
@@ -2714,7 +3049,7 @@ internal sealed class MainForm : Form
             }
             if (active?.Status == "در انتظار ظرفیت")
             {
-                queueRuntimeLabel.Text = "● ظرفیت تکمیل است؛ همان پرونده در چرخه بررسی کنترل‌شده می‌ماند";
+                queueRuntimeLabel.Text = "● ظرفیت تکمیل است؛ همان پرونده پس از ۳۰ ثانیه دوباره آماده بررسی می‌شود";
                 queueRuntimeLabel.ForeColor = AppTheme.Amber;
                 return;
             }
@@ -2726,20 +3061,79 @@ internal sealed class MainForm : Form
             }
         }
         queueRuntimeLabel.Text = appSettings.AutoQueueEnabled
-            ? "● صف خودکار فعال | بررسی فرم هر ۲ ثانیه؛ تازه‌سازی پشتیبان حدود ۳۰ ثانیه"
-            : "● صف خودکار متوقف است";
+            ? "● پایش فعال | بررسی کم‌فشار هر ۳۰ ثانیه؛ تازه‌سازی حدود هر ۵ دقیقه"
+            : "● پایش متوقف است";
         queueRuntimeLabel.ForeColor = appSettings.AutoQueueEnabled ? AppTheme.Green : AppTheme.Muted;
+    }
+
+    private async Task RecordMonitoringPageIssueAsync(string address, ApplicantProfile profile)
+    {
+        if (browser.CoreWebView2 == null) return;
+
+        string pageText = "";
+        try
+        {
+            string bodyJson = await browser.CoreWebView2.ExecuteScriptAsync("document.body ? document.body.innerText : ''");
+            pageText = JsonSerializer.Deserialize<string>(bodyJson) ?? "";
+        }
+        catch (Exception ex)
+        {
+            pageText = "خواندن متن صفحه ناموفق بود: " + ex.Message;
+        }
+
+        string safeAddress = address;
+        if (Uri.TryCreate(address, UriKind.Absolute, out Uri? uri))
+            safeAddress = uri.GetLeftPart(UriPartial.Path);
+
+        string detail = string.IsNullOrWhiteSpace(pageText)
+            ? "صفحه مورد انتظار نمایش داده نشد."
+            : ShortError(pageText, 420);
+        string error = ShortError($"آدرس پاسخ: {safeAddress} | شرح: {detail}", 900);
+        if (string.Equals(profile.LastError, error, StringComparison.Ordinal)) return;
+
+        profile.LastError = error;
+        profile.LastResult = "خطای موقت یا صفحه غیرمنتظره سامانه هنگام پایش ثبت شد؛ پرونده حفظ و تلاش مجدد با فاصله کنترل‌شده انجام می‌شود.";
+        SaveProfileObject(profile);
+        LocalData.Log("خطای پایش", $"سامانه در پایش پرونده {profile.Get("name")} صفحه غیرمنتظره برگرداند؛ آدرس و شرح خطا در پرونده ذخیره شد.");
+        ReloadQueue();
+        ReloadProfiles();
     }
 
     private async Task AutoQueueTickAsync()
     {
         if (!appSettings.AutoQueueEnabled || queueProcessingBusy || !webReady || browser.CoreWebView2 == null || IsDisposed)
             return;
-
         queueProcessingBusy = true;
         try
         {
             List<ApplicantProfile> profiles = LocalData.LoadProfiles();
+            bool hasPendingMashhad = profiles.Any(p =>
+                IsMashhadApplicant(p) && (p.Status is "در صف" or "در انتظار" or "در انتظار ظرفیت"));
+
+            // Also schedule Mashhad applicants added after monitoring was already enabled.
+            if (hasPendingMashhad && !appSettings.MashhadQueueMode)
+            {
+                appSettings.MashhadQueueMode = true;
+                appSettings.MashhadStartReached = false;
+                appSettings.MashhadLastStartedLocalDate = "";
+                appSettings.MashhadScheduledStartUtc = GetNextMashhadStartUtc();
+                try
+                {
+                    AppSettingsStore.Save(appSettings);
+                    mashhadScheduleTimer.Start();
+                    string localStart = FormatTehranDateTime(appSettings.MashhadScheduledStartUtc.Value);
+                    LocalData.Log("زمان‌بندی مشهد", "پرونده مشهد هنگام پایش فعال اضافه شد؛ شروع برای ساعت " + localStart + " تهران زمان‌بندی شد.");
+                    ShowBalloon("پرونده مشهد به صف اضافه شد", "شروع پایش مشهد در ساعت " + localStart + " به وقت تهران خواهد بود.");
+                }
+                catch (Exception ex)
+                {
+                    appSettings.MashhadQueueMode = false;
+                    appSettings.MashhadStartReached = false;
+                    appSettings.MashhadScheduledStartUtc = null;
+                    LocalData.Log("خطای زمان‌بندی", "زمان‌بندی مشهد برای پرونده تازه‌اضافه‌شده ذخیره نشد: " + ex.Message);
+                }
+            }
+
             ApplicantProfile? activeWaitingCapacity = null;
             if (activeApplicantId.HasValue)
             {
@@ -2756,7 +3150,7 @@ internal sealed class MainForm : Form
                 }
                 else if (active.Status == "در حال تکمیل" && submissionFlowOpenedUtc != DateTime.MinValue)
                 {
-                    if (DateTime.UtcNow - submissionFlowOpenedUtc < TimeSpan.FromSeconds(30)) return;
+                    if (DateTime.UtcNow - submissionFlowOpenedUtc < TimeSpan.FromSeconds(SubmissionResultProbeIntervalSeconds)) return;
                     await InspectPendingSubmissionAsync(active);
                     return;
                 }
@@ -2767,14 +3161,63 @@ internal sealed class MainForm : Form
                 }
             }
 
-            ApplicantProfile? next = activeWaitingCapacity ?? profiles
-                .Where(p => p.Status is "در صف" or "در انتظار")
+            // If the 100 ms scheduler tick and queue tick race at the target second,
+            // process the due schedule here before selecting an applicant.
+            if (appSettings.MashhadQueueMode
+                && appSettings.MashhadScheduledStartUtc is DateTime dueMashhad
+                && DateTime.UtcNow >= dueMashhad.ToUniversalTime())
+                CheckMashhadScheduledStart();
+
+            bool mashhadStartedToday = appSettings.MashhadQueueMode && HasMashhadStartedToday();
+            bool mashhadIsStillWaiting = appSettings.MashhadQueueMode
+                && !mashhadStartedToday
+                && appSettings.MashhadScheduledStartUtc is DateTime pendingMashhadStart
+                && DateTime.UtcNow < pendingMashhadStart.ToUniversalTime();
+
+            hasPendingMashhad = profiles.Any(p =>
+                IsMashhadApplicant(p) && (p.Status is "در صف" or "در انتظار" or "در انتظار ظرفیت"));
+
+            if (mashhadIsStillWaiting && activeWaitingCapacity != null && IsMashhadApplicant(activeWaitingCapacity))
+            {
+                // Keep the Mashhad applicant persisted, but release the single active
+                // slot so Zahedan applicants can be processed before the Mashhad window.
+                SetActiveApplicant(null);
+                activeWaitingCapacity = null;
+            }
+
+            // At 03:29:23 Tehran time, release a Zahedan applicant only when it is
+            // merely waiting for capacity; never interrupt an active CAPTCHA/review flow.
+            if (!mashhadIsStillWaiting
+                && appSettings.MashhadQueueMode
+                && mashhadStartedToday
+                && hasPendingMashhad
+                && activeWaitingCapacity != null
+                && !IsMashhadApplicant(activeWaitingCapacity))
+            {
+                SetActiveApplicant(null);
+                activeWaitingCapacity = null;
+                LocalData.Log("اولویت صف", "زمان مشهد رسید؛ پرونده زاهدانِ منتظر ظرفیت بدون حذف از صف کنار رفت تا پرونده‌های مشهد بررسی شوند.");
+            }
+
+            // Keep the daily Mashhad schedule enabled even after today's backlog is
+            // drained. The normal FIFO queue can continue serving Zahedan applicants;
+            // tomorrow's 03:29:23 trigger will prioritize any new Mashhad records.
+            IEnumerable<ApplicantProfile> queuedProfiles = profiles
+                .Where(p => p.Status is "در صف" or "در انتظار" or "در انتظار ظرفیت");
+            if (mashhadIsStillWaiting)
+                queuedProfiles = queuedProfiles.Where(p => !IsMashhadApplicant(p));
+            else if (appSettings.MashhadQueueMode && mashhadStartedToday && hasPendingMashhad)
+                queuedProfiles = queuedProfiles.Where(IsMashhadApplicant);
+
+            ApplicantProfile? next = activeWaitingCapacity ?? queuedProfiles
                 .OrderBy(p => p.CreatedAt)
                 .FirstOrDefault();
 
             if (next == null)
             {
-                queueRuntimeLabel.Text = "● صف خودکار فعال است؛ پرونده آماده‌ای وجود ندارد";
+                queueRuntimeLabel.Text = mashhadIsStillWaiting
+                    ? "● پرونده زاهدان آماده‌ای ندارد؛ پرونده‌های مشهد تا ساعت " + FormatTehranDateTime(appSettings.MashhadScheduledStartUtc!.Value) + " تهران منتظر می‌مانند."
+                    : "● صف خودکار فعال است؛ پرونده آماده‌ای وجود ندارد";
                 return;
             }
 
@@ -2783,7 +3226,20 @@ internal sealed class MainForm : Form
             {
                 if (receiptSavedForCurrentPage)
                 {
+                    if (receiptReturnNavigationPending)
+                    {
+                        queueRuntimeLabel.Text = "● بازگشت به فرم در حال انجام است...";
+                        return;
+                    }
+                    if (DateTime.UtcNow - lastAvailabilityProbeUtc < TimeSpan.FromSeconds(AvailabilityProbeIntervalSeconds))
+                    {
+                        queueRuntimeLabel.Text = "● بازگشت به فرم با فاصلهٔ کنترل‌شده دوباره امتحان می‌شود...";
+                        return;
+                    }
+
                     queueRuntimeLabel.Text = "● رسید بایگانی شد؛ بازگشت به فرم برای پرونده بعدی";
+                    receiptReturnNavigationPending = true;
+                    lastAvailabilityProbeUtc = DateTime.UtcNow;
                     browser.CoreWebView2.Navigate(OfficialUrl);
                 }
                 else
@@ -2795,43 +3251,30 @@ internal sealed class MainForm : Form
 
             if (!IsAppointmentFormUrl(currentUrl))
             {
-                browserStatus.Text = "صف خودکار: در حال بازکردن فرم رسمی...";
+                if (DateTime.UtcNow - lastAvailabilityProbeUtc < TimeSpan.FromSeconds(AvailabilityProbeIntervalSeconds))
+                    return;
+
+                if (Uri.TryCreate(currentUrl, UriKind.Absolute, out Uri? unexpectedUri) &&
+                    unexpectedUri.Host.Equals("ivsf.gsia.gov.af", StringComparison.OrdinalIgnoreCase))
+                    await RecordMonitoringPageIssueAsync(currentUrl, next);
+
+                browserStatus.Text = "پایش: صفحه مورد انتظار نیست؛ تلاش کنترل‌شده برای بازکردن فرم رسمی...";
                 browser.CoreWebView2.Navigate(OfficialUrl);
                 lastAvailabilityProbeUtc = DateTime.UtcNow;
                 return;
             }
 
-            // Probe the already-loaded DOM every two seconds. A slow fallback reload keeps
-            // server-rendered pages fresh without repeatedly interrupting the form.
+            // Probe the already-loaded DOM at a conservative 30-second interval. The
+            // fallback reload runs only after ten unsuccessful checks (about five minutes).
             if (DateTime.UtcNow - lastAvailabilityProbeUtc < TimeSpan.FromSeconds(AvailabilityProbeIntervalSeconds))
                 return;
             lastAvailabilityProbeUtc = DateTime.UtcNow;
 
+            // Before submission, only confirm that the form controls are ready.
+            // Capacity is classified exclusively from the portal response after the
+            // operator completes CAPTCHA; the pre-submit page text is not authoritative.
             const string probeScript = """
                 (() => {
-                  const text = (document.body?.innerText || '').replace(/\s+/g, ' ').toLowerCase();
-                  const capacityPatterns = [
-                    /capacity.{0,35}(full|complete|closed)/i,
-                    /(full|complete|closed).{0,35}capacity/i,
-                    /fully booked/i,
-                    /no appointments? available/i,
-                    /no (appointment )?slots? available/i,
-                    /all appointments? (are )?booked/i,
-                    /no availability/i,
-                    /appointments? (are )?currently unavailable/i,
-                    /not accepting appointments/i,
-                    /booking (is )?closed/i,
-                    /registration (is )?closed/i,
-                    /all slots? (are )?booked/i,
-                    /ظرفیت.{0,32}(تکمیل|پر)/,
-                    /تکمیل.{0,32}ظرفیت/,
-                    /ظرفیت پذیرش.{0,24}(تکمیل|پر)/,
-                    /نوبت.{0,32}(موجود نیست|تکمیل|پر شده|نداریم)/,
-                    /(موجود نیست|تکمیل|پر شده|نداریم).{0,32}نوبت/,
-                    /نوبت.?دهی.{0,24}(بسته|غیرفعال)/,
-                    /در حال حاضر.{0,24}(نوبت|ظرفیت).{0,24}(نیست|ندارد|تکمیل)/
-                  ];
-                  const full = capacityPatterns.some(p => p.test(text));
                   const form = document.querySelector('form.appointment-form');
                   const submit = form?.querySelector('#submitAppointment');
                   const visible = el => {
@@ -2842,46 +3285,25 @@ internal sealed class MainForm : Form
                            Number(style.opacity || 1) > 0 && rect.width > 0 && rect.height > 0;
                   };
                   const ready = visible(form) && visible(submit);
-                  return { full, ready, title: document.title || '', url: location.href };
+                  return { ready, title: document.title || '', url: location.href };
                 })()
                 """;
 
             string rawProbe = await browser.CoreWebView2.ExecuteScriptAsync(probeScript);
             using JsonDocument probe = JsonDocument.Parse(rawProbe);
-            bool capacityFull = probe.RootElement.TryGetProperty("full", out JsonElement fullElement) && fullElement.GetBoolean();
             bool formReady = probe.RootElement.TryGetProperty("ready", out JsonElement readyElement) && readyElement.GetBoolean();
 
-            if (capacityFull || !formReady)
+            if (!formReady)
             {
                 unavailableCheckCount++;
-                string currentAvailabilityState = capacityFull ? "ظرفیت تکمیل" : "فرم هنوز آماده نیست";
+                const string currentAvailabilityState = "فرم هنوز آماده نیست";
                 bool availabilityStateChanged = !string.Equals(lastAvailabilityLogState, currentAvailabilityState, StringComparison.Ordinal);
                 bool summaryLogDue = DateTime.UtcNow - lastAvailabilitySummaryLogUtc >= TimeSpan.FromSeconds(30);
-                if (capacityFull)
-                {
-                    if (activeWaitingCapacity == null)
-                    {
-                        next.Status = "در انتظار ظرفیت";
-                        next.LastError = "سامانه پیام تکمیل ظرفیت یا نبود نوبت نمایش داد؛ هنوز درخواست ثبت ارسال نشده است.";
-                        next.LastResult = "در انتظار بازشدن ظرفیت";
-                        next.LastAttemptAt = DateTime.Now.ToString("O");
-                        SaveProfileObject(next);
-                        SetActiveApplicant(next.Id);
-                        activeWaitingCapacity = next;
-                    }
-                    queueRuntimeLabel.Text = $"● ظرفیت تکمیل است؛ بررسی هر ۲ ثانیه ({unavailableCheckCount}/{RefreshAfterAvailabilityChecks})";
-                }
-                else
-                {
-                    queueRuntimeLabel.Text = $"● فرم هنوز آماده نیست؛ بررسی هر ۲ ثانیه ({unavailableCheckCount}/{RefreshAfterAvailabilityChecks})";
-                }
+                queueRuntimeLabel.Text = $"● فرم هنوز آماده نیست؛ بررسی هر ۳۰ ثانیه ({unavailableCheckCount}/{RefreshAfterAvailabilityChecks})";
 
                 if (availabilityStateChanged || summaryLogDue)
                 {
-                    string detail = capacityFull
-                        ? $"پیام تکمیل ظرفیت شناسایی شد؛ پرونده {next.Get("name")} حفظ شده است. بررسی شماره {unavailableCheckCount}."
-                        : $"فرم رسمی هنوز آماده نیست؛ بررسی شماره {unavailableCheckCount}.";
-                    LocalData.Log(capacityFull ? "پایش ظرفیت" : "پایش سامانه", detail);
+                    LocalData.Log("پایش سامانه", $"فرم رسمی هنوز آماده نیست؛ بررسی شماره {unavailableCheckCount}.");
                     lastAvailabilityLogState = currentAvailabilityState;
                     lastAvailabilitySummaryLogUtc = DateTime.UtcNow;
                 }
@@ -2889,8 +3311,8 @@ internal sealed class MainForm : Form
                 if (unavailableCheckCount >= RefreshAfterAvailabilityChecks)
                 {
                     unavailableCheckCount = 0;
-                    browserStatus.Text = "پس از حدود ۳۰ ثانیه نبود فرم آماده، صفحه رسمی تازه‌سازی می‌شود.";
-                    LocalData.Log("پایش سامانه", "حدود ۳۰ ثانیه فرم آماده نبود؛ صفحه رسمی یک‌بار تازه‌سازی شد.");
+                    browserStatus.Text = "پس از حدود ۵ دقیقه نبود فرم آماده، صفحه رسمی یک‌بار تازه‌سازی می‌شود.";
+                    LocalData.Log("پایش سامانه", "پس از ده بررسی کم‌فشار (حدود پنج دقیقه)، صفحه رسمی یک‌بار تازه‌سازی شد.");
                     browser.CoreWebView2.Reload();
                     lastAvailabilityProbeUtc = DateTime.UtcNow;
                 }
@@ -2929,6 +3351,12 @@ internal sealed class MainForm : Form
                     failed.LastResult = "خطا در آماده‌سازی؛ برای جلوگیری از ارسال تکراری، پرونده به بررسی دستی منتقل شد.";
                     SaveProfileObject(failed);
                 }
+                else if (failed != null && keepActiveForCapacityRetry)
+                {
+                    failed.LastError = ShortError(ex.Message);
+                    failed.LastResult = "خطای موقت در پایش سامانه ثبت شد؛ پرونده در انتظار ظرفیت حفظ شده است.";
+                    SaveProfileObject(failed);
+                }
 
                 // A transient monitoring error must not orphan a capacity-waiting profile.
                 // A prepared submission also stays active until the user resolves it.
@@ -2954,41 +3382,133 @@ internal sealed class MainForm : Form
         string url = browser.Source?.ToString() ?? "";
         if (IsReceiptUrl(url))
         {
+            captchaAlarmTimer.Stop();
+            captchaTimeoutNotified = false;
             await CheckReceiptRouteAsync();
             return;
         }
+
+        // Do not interpret the CAPTCHA dialog itself as a failed submission.
+        // The operator must complete the challenge; the portal performs the actual POST.
+        const string captchaStateScript = """
+            (() => {
+              const visible = el => !!el
+                && getComputedStyle(el).display !== 'none'
+                && getComputedStyle(el).visibility !== 'hidden'
+                && el.getBoundingClientRect().width > 0
+                && el.getBoundingClientRect().height > 0;
+              const modal = document.getElementById('captchaModal');
+              if (visible(modal)) return true;
+              const widget = document.querySelector('.g-recaptcha, iframe[src*="recaptcha"]');
+              const response = document.querySelector('#g-recaptcha-response');
+              return visible(widget) && !(response?.value || '').trim();
+            })()
+            """;
+        string captchaRaw = await browser.CoreWebView2.ExecuteScriptAsync(captchaStateScript);
+        bool captchaVisible = bool.TryParse(captchaRaw, out bool captchaPending) && captchaPending;
+        bool submissionHasWaitedEightSeconds = submissionFlowOpenedUtc != DateTime.MinValue
+            && DateTime.UtcNow - submissionFlowOpenedUtc >= TimeSpan.FromSeconds(8);
+
+        // Start the repeating alarm eight seconds after the official click, whether
+        // or not the page's CAPTCHA DOM is detectable. This never submits or retries.
+        bool operatorActionStillPending = captchaVisible || submissionResultWaitStartedUtc != DateTime.MinValue;
+        if (submissionHasWaitedEightSeconds && operatorActionStillPending && !captchaAlarmTimer.Enabled)
+        {
+            SystemSounds.Exclamation.Play();
+            captchaAlarmTimer.Start();
+        }
+
+        if (!captchaTimeoutNotified && submissionHasWaitedEightSeconds && operatorActionStillPending)
+        {
+            captchaTimeoutNotified = true;
+            string timeoutNotice = captchaVisible
+                ? "CAPTCHA نمایش داده شده اما پس از ۸ ثانیه تأیید نشده است؛ اپراتور را بررسی کنید."
+                : "پس از Submit، تا ۸ ثانیه CAPTCHA یا پاسخ نهایی در مرورگر اصلی تشخیص داده نشد؛ ممکن است پنجره/عنصر در WebView2 نمایش داده نشده باشد. اپراتور باید صفحه را بررسی کند.";
+            profile.LastResult = timeoutNotice;
+            SaveProfileObject(profile);
+            LocalData.Log("مهلت CAPTCHA", $"پس از ۸ ثانیه برای پرونده {profile.Get("name")} هنوز CAPTCHA/پاسخ قطعی دیده نشد؛ هشدار صوتی فعال و کنترل به اپراتور واگذار شد.");
+            ShowBalloon("بررسی CAPTCHA لازم است", "هشت ثانیه گذشته است؛ صدای هشدار فعال است. می‌توانید صفحه جاری را دستی در Chrome یا Firefox باز کنید.");
+            ReloadQueue();
+        }
+
+        if (captchaVisible)
+        {
+            const string waitingMessage = "منتظر تکمیل و تأیید CAPTCHA توسط اپراتور هستیم؛ هیچ ارسال مجددی انجام نمی‌شود.";
+            if (!captchaTimeoutNotified && !string.Equals(profile.LastResult, waitingMessage, StringComparison.Ordinal))
+            {
+                profile.LastResult = waitingMessage;
+                SaveProfileObject(profile);
+                ReloadQueue();
+            }
+            queueRuntimeLabel.Text = "● منتظر تأیید انسانی CAPTCHA؛ ارسال مجدد متوقف است";
+            return;
+        }
+
+        // If a detected CAPTCHA has closed, stop the wake-up alarm and begin
+        // watching the portal response. If CAPTCHA detection failed, the alarm
+        // remains active while the response is unresolved.
+        if (submissionResultWaitStartedUtc == DateTime.MinValue)
+        {
+            if (captchaAlarmTimer.Enabled)
+            {
+                captchaAlarmTimer.Stop();
+                LocalData.Log("هشدار CAPTCHA", "عنصر CAPTCHA بسته شد؛ هشدار تکراری متوقف و پاسخ سامانه بررسی می‌شود.");
+            }
+            submissionResultWaitStartedUtc = DateTime.UtcNow;
+            profile.LastResult = "CAPTCHA بسته شد؛ در انتظار پاسخ نهایی سامانه هستیم.";
+            SaveProfileObject(profile);
+            ReloadQueue();
+            return;
+        }
+
+        if (DateTime.UtcNow - submissionResultWaitStartedUtc < TimeSpan.FromSeconds(SubmissionResultProbeIntervalSeconds))
+            return;
 
         string textJson = await browser.CoreWebView2.ExecuteScriptAsync("document.body ? document.body.innerText : ''");
         string pageText = JsonSerializer.Deserialize<string>(textJson) ?? "";
 
         if (IsCapacityFullText(pageText))
         {
+            captchaAlarmTimer.Stop();
+            captchaTimeoutNotified = false;
             profile.Status = "در انتظار ظرفیت";
-            profile.LastError = ShortError(pageText);
-            profile.LastResult = "پاسخ سامانه: ظرفیت تکمیل است؛ همین پرونده در صف انتظار ظرفیت باقی می‌ماند.";
+            profile.LastError = "";
+            profile.LastResult = "پاسخ نهایی سامانه: تاریخ/ظرفیت نوبت پر است؛ همین پرونده پس از ۳۰ ثانیه برای بررسی مجدد آماده می‌شود.";
             SaveProfileObject(profile);
             submissionFlowOpenedUtc = DateTime.MinValue;
-            lastAvailabilityProbeUtc = DateTime.UtcNow - TimeSpan.FromSeconds(AvailabilityProbeIntervalSeconds);
+            submissionResultWaitStartedUtc = DateTime.MinValue;
+            lastAvailabilityProbeUtc = DateTime.UtcNow;
             unavailableCheckCount = 0;
-            if (!IsAppointmentFormUrl(url)) browser.CoreWebView2.Navigate(OfficialUrl);
-            LocalData.Log("ظرفیت تکمیل", $"پس از کلیک رسمی، پیام ظرفیت برای پرونده {profile.Get("name")} دریافت شد؛ همان پرونده حفظ شد.");
+            browser.CoreWebView2.Navigate(OfficialUrl);
+            LocalData.Log("ظرفیت تکمیل", $"پس از تأیید CAPTCHA، پیام ظرفیت برای پرونده {profile.Get("name")} دریافت شد؛ همان پرونده حفظ شد.");
             ReloadQueue(); ReloadProfiles();
             return;
         }
 
+        // A successful submission is confirmed only by the portal's official receipt
+        // route, which is archived by CheckReceiptRouteAsync/SaveReceiptAsync.
+        if (DateTime.UtcNow - submissionResultWaitStartedUtc < TimeSpan.FromSeconds(SubmissionResultTimeoutSeconds))
+        {
+            queueRuntimeLabel.Text = "● CAPTCHA تأیید شد؛ در انتظار پاسخ نهایی سامانه...";
+            return;
+        }
+
         string detail = string.IsNullOrWhiteSpace(pageText)
-            ? "پس از کلیک دکمه رسمی، طی ۳۰ ثانیه نه رسید دریافت شد و نه پیام قابل تشخیص."
+            ? "پس از تأیید CAPTCHA، طی مهلت بررسی نه رسید دریافت شد و نه پیام ظرفیت قابل تشخیص."
             : ShortError(pageText);
+        captchaAlarmTimer.Stop();
+        captchaTimeoutNotified = false;
         profile.Status = "نیازمند بررسی";
         profile.LastError = ShortError($"آدرس جاری: {url} | پاسخ صفحه: {detail}");
         profile.LastResult = LooksLikeSubmissionError(pageText)
-            ? "سامانه خطا برگرداند؛ پرونده ثبت نشد و به بررسی منتقل شد."
+            ? "سامانه خطا برگرداند؛ پرونده برای جلوگیری از ارسال تکراری به بررسی منتقل شد."
             : "نتیجه ارسال مبهم است؛ برای جلوگیری از ثبت تکراری، پرونده به بررسی منتقل شد.";
         SaveProfileObject(profile);
         SetActiveApplicant(null);
         submissionFlowOpenedUtc = DateTime.MinValue;
-        LocalData.Log("پایش نتیجه", $"نتیجه قطعی برای پرونده {profile.Get("name")} طی ۳۰ ثانیه دریافت نشد؛ جزئیات ذخیره و پرونده از صف فعال خارج شد.");
-        ShowBalloon("نتیجه پرونده مشخص نشد", "شرح پاسخ در پرونده ذخیره شد؛ پرونده بعدی بررسی می‌شود.");
+        submissionResultWaitStartedUtc = DateTime.MinValue;
+        LocalData.Log("پایش نتیجه", $"پس از CAPTCHA، نتیجه قطعی برای پرونده {profile.Get("name")} دریافت نشد؛ جزئیات ذخیره و پرونده از صف فعال خارج شد.");
+        ShowBalloon("نتیجه پرونده مشخص نشد", "شرح پاسخ ذخیره شد؛ برای جلوگیری از ثبت تکراری، پرونده بعدی خودکار ارسال نمی‌شود.");
         ReloadQueue(); ReloadProfiles();
     }
 
@@ -3000,12 +3520,29 @@ internal sealed class MainForm : Form
 
     private static bool IsCapacityFullText(string? value)
     {
-        string text = (value ?? "").ToLowerInvariant();
+        // The portal may describe a full booking date rather than using the word
+        // "capacity" (for example: "تاریخ پر است به مشهد").
+        // Normalize Persian/Arabic spelling and whitespace before matching.
+        string text = (value ?? "")
+            .ToLowerInvariant()
+            .Replace('\u064A', '\u06CC') // Arabic Yeh -> Persian Yeh
+            .Replace('\u0643', '\u06A9') // Arabic Kaf -> Persian Kaf
+            .Replace('\u0623', '\u0627')
+            .Replace('\u0625', '\u0627')
+            .Replace('\u0622', '\u0627')
+            .Replace('\u200C', ' ')
+            .Replace('\u200F', ' ')
+            .Replace('\uFEFF', ' ');
+        text = string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
         string[] phrases =
         [
             "capacity is full", "capacity full", "fully booked", "no appointment available",
             "no appointments available", "no slots available", "all appointments are booked",
-            "ظرفیت تکمیل", "تکمیل ظرفیت", "ظرفیت پر", "نوبت موجود نیست", "نوبت تکمیل", "نوبت پر شده"
+            "date is full", "booking date is full", "no slots for this date",
+            "ظرفیت تکمیل", "تکمیل ظرفیت", "ظرفیت پر", "نوبت موجود نیست", "نوبت تکمیل", "نوبت پر شده",
+            "تاریخ پر است", "تاریخ مورد نظر پر است", "تاریخ انتخابی پر است",
+            "تاریخ نوبت پر است", "این تاریخ پر است", "وقت پر است", "تمام نوبت ها پر شده"
         ];
         return phrases.Any(phrase => text.Contains(phrase, StringComparison.OrdinalIgnoreCase));
     }
@@ -3029,21 +3566,22 @@ internal sealed class MainForm : Form
         string textJson = await browser.CoreWebView2.ExecuteScriptAsync("document.body ? document.body.innerText : ''");
         string pageText = JsonSerializer.Deserialize<string>(textJson) ?? "";
         ApplicantProfile? profile = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == activeApplicantId.Value);
-        if (profile == null) { SetActiveApplicant(null); submissionFlowOpenedUtc = DateTime.MinValue; return; }
+        if (profile == null) { SetActiveApplicant(null); submissionFlowOpenedUtc = DateTime.MinValue; submissionResultWaitStartedUtc = DateTime.MinValue; return; }
 
         if (IsCapacityFullText(pageText))
         {
             profile.Status = "در انتظار ظرفیت";
-            profile.LastError = ShortError(pageText);
-            profile.LastResult = "ظرفیت تکمیل است؛ همان پرونده در چرخه بررسی باقی می‌ماند.";
+            profile.LastError = "";
+            profile.LastResult = "تاریخ/ظرفیت نوبت پر است؛ همان پرونده در صف انتظار باقی می‌ماند.";
             SaveProfileObject(profile);
             SetActiveApplicant(profile.Id);
             submissionFlowOpenedUtc = DateTime.MinValue;
+            submissionResultWaitStartedUtc = DateTime.MinValue;
             unavailableCheckCount = 0;
             lastAvailabilityProbeUtc = DateTime.UtcNow;
-            LocalData.Log("ظرفیت تکمیل", $"ثبت پرونده {profile.Get("name")} به علت پیام ظرفیت انجام نشد؛ پرونده حفظ و پایش کنترل‌شده ادامه می‌یابد.");
-            ShowBalloon("ظرفیت نوبت تکمیل است", "همین پرونده در صف انتظار ظرفیت باقی ماند.");
-            if (!IsAppointmentFormUrl(currentUrl)) browser.CoreWebView2.Navigate(OfficialUrl);
+            LocalData.Log("ظرفیت تکمیل", $"ثبت پرونده {profile.Get("name")} به علت پیام ظرفیت انجام نشد؛ پرونده حفظ و پس از فاصله کنترل‌شده دوباره آماده می‌شود.");
+            ShowBalloon("ظرفیت نوبت تکمیل است", "همین پرونده حفظ شد؛ پس از ۳۰ ثانیه چرخه با تأیید اپراتور دوباره آغاز می‌شود.");
+            browser.CoreWebView2.Navigate(OfficialUrl);
             ReloadQueue(); ReloadProfiles();
             return;
         }
@@ -3060,6 +3598,7 @@ internal sealed class MainForm : Form
         SaveProfileObject(profile);
         SetActiveApplicant(null);
         submissionFlowOpenedUtc = DateTime.MinValue;
+        submissionResultWaitStartedUtc = DateTime.MinValue;
         LocalData.Log("خطای ثبت", $"نتیجه پرونده {profile.Get("name")} رسید موفق نبود؛ شرح پاسخ ذخیره شد و پرونده بعدی در صف بررسی می‌شود.");
         ShowBalloon("ثبت این پرونده تأیید نشد", "علت در پرونده ذخیره شد؛ صف به پرونده بعدی می‌رود.");
         ReloadQueue(); ReloadProfiles();
@@ -3168,51 +3707,159 @@ internal sealed class MainForm : Form
             values["last_return_date_to_afghanistan"] = returnDate;
 
         string json = JsonSerializer.Serialize(values);
+        // Use the exact field names exposed by the official form HTML.
+        // team2/team3 are option values for the "team" select, not field names.
+        string fieldNamesJson = JsonSerializer.Serialize(FormSchema.Fields.Select(x => x.Name).ToArray());
         string script = """
-            (function(values) {
+            (function(values, fieldNames) {
               const form = document.querySelector('form.appointment-form');
               if (!form) return 'FORM_NOT_FOUND';
               let count = 0;
-              const missing = [];
+              const invalid = [];
+              const dispatch = el => {
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+              };
+
+              // Clear all fields owned by the applicant profile so data from the
+              // previous applicant cannot leak into this applicant's form.
+              for (const name of fieldNames) {
+                const elements = form.querySelectorAll('[name="' + CSS.escape(name) + '"]');
+                for (const el of elements) {
+                  if (el.type === 'hidden' || el.type === 'file') continue;
+                  if (el.tagName === 'SELECT') {
+                    const emptyIndex = Array.from(el.options).findIndex(option => option.value === '');
+                    el.selectedIndex = emptyIndex;
+                  } else if (el.type === 'checkbox' || el.type === 'radio') {
+                    el.checked = false;
+                  } else if ('value' in el) {
+                    el.value = '';
+                  }
+                  dispatch(el);
+                }
+              }
+
+              // Clear the previous applicant's document before attempting this upload.
+              const fileInput = form.querySelector('[name="document_tazkira"]');
+              if (fileInput && fileInput.type === 'file') {
+                fileInput.value = '';
+                dispatch(fileInput);
+              }
+
+              // Activate the correct conditional document selector before filling it.
+              const teamInput = form.querySelector('[name="team"]');
+              if (teamInput && values.team) {
+                teamInput.value = String(values.team);
+                dispatch(teamInput);
+                if (typeof window.showSubOptions === 'function') window.showSubOptions();
+              }
+
+              // FormSchema names match the site's actual [name] attributes.
+              const normalizeOptionText = value => String(value ?? '')
+                .normalize('NFKC')
+                .replace(/[\u064A\u0649]/g, 'ی')
+                .replace(/[آأإٱ]/g, 'ا')
+                .replace(/\u0643/g, 'ک')
+                .replace(/[\u200c\u200f\ufeff]/g, '')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .toLocaleLowerCase();
+
               for (const [name, value] of Object.entries(values)) {
                 if (name.startsWith('__label:')) {
                   const fieldName = name.substring(8);
-                  const select = form.elements.namedItem(fieldName);
-                  if (select && select.options) {
-                    const wanted = String(value).replace(/\s+/g, ' ').trim();
-                    const option = Array.from(select.options).find(o => o.textContent.replace(/\s+/g, ' ').trim() === wanted);
-                    if (option) {
-                      select.selectedIndex = option.index;
-                      select.dispatchEvent(new Event('input', {bubbles:true}));
-                      select.dispatchEvent(new Event('change', {bubbles:true}));
-                    }
+                  const siteName = fieldName;
+                  const select = form.elements.namedItem(siteName);
+                  if (!select || !select.options) {
+                    invalid.push(siteName + ':SELECT_NOT_FOUND');
+                    continue;
+                  }
+                  const rawValue = values[fieldName] ?? values[siteName] ?? '';
+                  // Older applicant records may contain the shorter label used by v2.4.0.
+                  // Resolve that known legacy label to the exact label present in the portal.
+                  const legacyLabelAliases = {
+                    team2_detail: { 'پاسپورت خانوار': 'پاسپورت خانوار (دارای نوبت کفالت)' },
+                    team3_detail: { 'پاسپورت خانوار': 'پاسپورت خانوار (دارای نوبت کفالت)' }
+                  };
+                  const legacyLabel = legacyLabelAliases[fieldName]?.[String(value).trim()];
+                  const wanted = normalizeOptionText(legacyLabel || value);
+                  const options = Array.from(select.options);
+                  // Labels are authoritative when option values are duplicated (e.g. all
+                  // document types on the portal use value="foreign").
+                  const option = options.find(o => normalizeOptionText(o.textContent) === wanted)
+                    || options.find(o => normalizeOptionText(o.label) === wanted)
+                    || (() => {
+                      const sameValue = options.filter(o =>
+                        String(o.value) === String(rawValue) && String(rawValue).trim() !== '');
+                      return sameValue.length === 1 ? sameValue[0] : null;
+                    })();
+                  if (option) {
+                    select.value = option.value;
+                    dispatch(select);
+                    if (select.value !== String(option.value))
+                      invalid.push(siteName + ':OPTION_SELECTION_FAILED');
+                  } else {
+                    invalid.push(siteName + ':OPTION_NOT_FOUND');
                   }
                   continue;
                 }
-                const el = form.querySelector('[name="' + CSS.escape(name) + '"]');
-                if (!el || el.type === 'file' || el.type === 'hidden' || el.disabled) continue;
-                if (el.type === 'date' && value && !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-                  missing.push(name + ':DATE_FORMAT');
+
+                const siteName = name;
+                const el = form.querySelector('[name="' + CSS.escape(siteName) + '"]');
+                if (!el) {
+                  if (String(value).trim()) invalid.push(siteName + ':FIELD_NOT_FOUND');
                   continue;
                 }
-                el.value = value;
-                el.dispatchEvent(new Event('input', { bubbles: true }));
-                el.dispatchEvent(new Event('change', { bubbles: true }));
+                if (el.type === 'file' || el.type === 'hidden') continue;
+                if (el.disabled) {
+                  if (String(value).trim()) invalid.push(name + ':FIELD_DISABLED');
+                  continue;
+                }
+                if (el.type === 'date' && value && !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+                  invalid.push(name + ':DATE_FORMAT');
+                  continue;
+                }
+                el.value = String(value);
+                if (el.tagName === 'SELECT' && el.value !== String(value)) {
+                  const normalizedValue = normalizeOptionText(value);
+                  const matchedOption = Array.from(el.options).find(option =>
+                    normalizeOptionText(option.value) === normalizedValue ||
+                    normalizeOptionText(option.textContent) === normalizedValue ||
+                    normalizeOptionText(option.label) === normalizedValue);
+                  if (matchedOption) {
+                    el.value = matchedOption.value;
+                    dispatch(el);
+                  }
+                  if (el.value !== String(value) && (!matchedOption || el.value !== String(matchedOption.value))) {
+                    invalid.push(siteName + ':OPTION_VALUE_NOT_FOUND');
+                    continue;
+                  }
+                }
+                dispatch(el);
+                if (['team', 'team2_detail', 'team3_detail', 'team2', 'team3'].includes(name) && typeof window.showSubOptions === 'function')
+                  window.showSubOptions();
                 count++;
               }
+
               if (typeof window.showSubOptions === 'function') window.showSubOptions();
               const dateInput = form.querySelector('[name="last_return_date_to_afghanistan"]');
               const birthInput = form.querySelector('[name="date_of_birth"]');
-              return JSON.stringify({status:'OK', count, dateValue:dateInput?.value || '', birthValue:birthInput?.value || '', invalid:missing});
-            })(__DATA__);
-            """.Replace("__DATA__", json);
+              return JSON.stringify({
+                status: 'OK',
+                count,
+                dateValue: dateInput?.value || '',
+                birthValue: birthInput?.value || '',
+                invalid
+              });
+            })(__DATA__, __FIELDS__);
+            """.Replace("__DATA__", json).Replace("__FIELDS__", fieldNamesJson);
 
         try
         {
             string result = await browser.CoreWebView2.ExecuteScriptAsync(script);
             if (result.Contains("FORM_NOT_FOUND", StringComparison.Ordinal))
             {
-                profile.LastError = "فرم appointment-form در صفحه جاری پیدا نشد.";
+                profile.LastError = ShortError($"آدرس جاری: {browser.Source} | فرم appointment-form در صفحه جاری پیدا نشد.");
                 profile.LastResult = "آماده‌سازی انجام نشد؛ فرم دوباره بررسی می‌شود.";
                 if (automaticQueue)
                 {
@@ -3223,6 +3870,40 @@ internal sealed class MainForm : Form
                 }
                 else MessageBox.Show("فرم نوبت پیدا نشد. دکمه بازکردن فرم رسمی را بزنید و دوباره تلاش کنید.");
                 return;
+            }
+
+            string? fillSummaryJson = JsonSerializer.Deserialize<string>(result);
+            if (string.IsNullOrWhiteSpace(fillSummaryJson))
+                throw new InvalidOperationException("نتیجه انتقال فیلدهای فرم قابل خواندن نیست.");
+
+            using (JsonDocument fillSummary = JsonDocument.Parse(fillSummaryJson))
+            {
+                JsonElement root = fillSummary.RootElement;
+                if (!root.TryGetProperty("status", out JsonElement fillStatus) ||
+                    !string.Equals(fillStatus.GetString(), "OK", StringComparison.Ordinal))
+                    throw new InvalidOperationException("فرم نتیجه معتبر برای انتقال اطلاعات برنگرداند.");
+
+                if (root.TryGetProperty("invalid", out JsonElement invalidFields) &&
+                    invalidFields.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (JsonElement invalidField in invalidFields.EnumerateArray())
+                    {
+                        string? fieldName = invalidField.GetString();
+                        if (!string.IsNullOrWhiteSpace(fieldName))
+                            missing.Add("فیلد فرم قابل تکمیل نبود: " + fieldName);
+                    }
+                }
+
+                string actualReturnDate = root.TryGetProperty("dateValue", out JsonElement dateElement)
+                    ? dateElement.GetString() ?? ""
+                    : "";
+                string actualBirthDate = root.TryGetProperty("birthValue", out JsonElement birthElement)
+                    ? birthElement.GetString() ?? ""
+                    : "";
+                if (!string.Equals(actualReturnDate, returnDate, StringComparison.Ordinal))
+                    missing.Add("تاریخ آخرین بازگشت به فرم منتقل نشد یا مقدار آن با پرونده مطابقت ندارد");
+                if (!string.Equals(actualBirthDate, birthDate, StringComparison.Ordinal))
+                    missing.Add("تاریخ تولد به فرم منتقل نشد یا مقدار آن با پرونده مطابقت ندارد");
             }
 
             bool fileUploaded = false;
@@ -3249,39 +3930,16 @@ internal sealed class MainForm : Form
             bool profileReady = missing.Count == 0 && fileUploaded;
             profile.LastError = profileReady ? "" : ShortError(string.Join(" | ", missing));
             profile.LastResult = profileReady ? "اطلاعات و فایل آماده؛ منتظر مرحله بعدی سامانه" : "آماده‌سازی ناموفق؛ پرونده برای بررسی ثبت شد.";
-            bool finalActionStarted = false;
             if (profileReady)
             {
+                // Filling a profile is preparation only. The official Submit button must
+                // never be activated by the background queue; the operator reviews the
+                // data and explicitly starts the security/submit step from the UI.
                 profile.Status = "آماده تأیید";
-                profile.LastResult = "فرم و فایل آماده شد؛ دکمه رسمی Submit در حال فعال‌شدن است.";
+                profile.LastResult = "اطلاعات و مدرک آماده است؛ برای بازبینی و اقدام نهایی کاربر منتظر می‌ماند.";
                 SaveProfileObject(profile);
                 SetActiveApplicant(profile.Id);
-                LocalData.Log("صف", $"پرونده {profile.Get("name")} کامل شد؛ دکمه رسمی Submit به‌صورت خودکار فعال می‌شود.");
-
-                // Automatic queue mode must also press the portal's official Submit button.
-                // That button only opens the CAPTCHA modal; the portal submits the form
-                // itself only after a valid CAPTCHA token is supplied by the user.
-                if (automaticQueue)
-                {
-                    finalActionStarted = await OpenCaptchaForCurrentFormAsync(requireOperatorApproval: false);
-                    if (finalActionStarted)
-                    {
-                        profile.Status = lastSubmitNeedsCaptcha ? "آماده تأیید" : "در حال تکمیل";
-                        profile.LastResult = lastSubmitNeedsCaptcha
-                            ? "دکمه رسمی زده شد؛ CAPTCHA فعال است و منتظر تأیید معتبر است."
-                            : "دکمه رسمی زده شد؛ CAPTCHA شناسایی نشد و منتظر نتیجه سامانه است.";
-                        SaveProfileObject(profile);
-                    }
-                    if (!finalActionStarted)
-                    {
-                        profile.Status = "نیازمند بررسی";
-                        profile.LastError = ShortError("اطلاعات و فایل منتقل شدند، اما دکمه رسمی Submit یا پنجره CAPTCHA باز نشد. " + browserStatus.Text);
-                        profile.LastResult = "کلیک رسمی فرم ناموفق بود؛ پرونده برای بررسی دستی متوقف شد.";
-                        SaveProfileObject(profile);
-                        SetActiveApplicant(null);
-                        LocalData.Log("خطای دکمه نهایی", $"کلیک روی #submitAppointment برای پرونده {profile.Get("name")} موفق نبود.");
-                    }
-                }
+                LocalData.Log("صف", $"پرونده {profile.Get("name")} آماده شد؛ هیچ کلیک یا ارسالی در مرحله نهایی انجام نشد و تأیید کاربر لازم است.");
             }
             else
             {
@@ -3295,41 +3953,35 @@ internal sealed class MainForm : Form
             string message = "اطلاعات متنی پرونده به فرم منتقل شد.\n" + uploadMessage + "\n\n";
             if (missing.Count > 0)
                 message += "مواردی که باید اصلاح یا تکمیل شوند:\n" + string.Join("، ", missing) + "\n\n";
-            bool needsReview = !profileReady || (automaticQueue && !finalActionStarted);
             message += !profileReady
                 ? "این پرونده کامل نیست و به وضعیت «نیازمند بررسی» منتقل شد. پس از اصلاح، دوباره آن را به صف اضافه کنید."
-                : automaticQueue && finalActionStarted && lastSubmitNeedsCaptcha
-                    ? "دکمه رسمی Submit زده شد و CAPTCHA در این صفحه فعال است؛ ادامه فقط با تأیید معتبر سامانه انجام می‌شود."
-                    : automaticQueue && finalActionStarted
-                        ? "نشانه CAPTCHA در صفحه دیده نشد؛ دکمه رسمی سامانه اجرا شد و برنامه منتظر نتیجه یا رسید است."
-                        : automaticQueue
-                            ? "اقدام رسمی فرم آغاز نشد؛ علت در پرونده ثبت شد و بررسی لازم است."
-                        : "پرونده آماده بررسی است. تأیید امنیتی و ارسال باید توسط اپراتور انجام شود؛ پس از ذخیره رسید، صف خودکار پرونده بعدی را آماده می‌کند.";
+                : "پرونده آماده بازبینی است. صف خودکار دکمه Submit را کلیک نمی‌کند و هیچ ارسال نهایی انجام نمی‌دهد؛ پس از بررسی اطلاعات و مدرک، خودتان مرحله تأیید امنیتی و ارسال را آغاز کنید.";
 
-            browserStatus.Text = automaticQueue && profileReady && !finalActionStarted
-                ? "دکمه نهایی باز نشد؛ پرونده برای بررسی منتقل شد."
-                : profileReady && automaticQueue && lastSubmitNeedsCaptcha
-                    ? "دکمه رسمی Submit زده شد؛ تأیید معتبر امنیتی لازم است و صف تا نتیجه متوقف می‌ماند."
-                    : profileReady && automaticQueue
-                        ? "دکمه رسمی سامانه اجرا شد؛ برنامه منتظر نتیجه یا رسید است."
-                    : profileReady
-                        ? "پرونده آماده تأیید اپراتور است؛ صف تا ذخیره رسید متوقف می‌ماند."
-                        : "پرونده نیازمند بررسی است؛ صف به پرونده بعدی ادامه می‌دهد.";
+            browserStatus.Text = profileReady
+                ? "اطلاعات و مدرک آماده است؛ ارسال نهایی فقط با اقدام صریح شما انجام می‌شود."
+                : "پرونده نیازمند بررسی است؛ علت در پرونده ذخیره شد.";
             ReloadQueue(); ReloadProfiles(); RefreshDashboardIfVisible();
             if (!automaticQueue)
                 MessageBox.Show(message, "نتیجه تکمیل فرم", MessageBoxButtons.OK,
                     profileReady ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
             else
-                ShowBalloon(!needsReview ? "اقدام رسمی انجام شد" : "پرونده نیازمند بررسی است",
-                    !needsReview
-                        ? (lastSubmitNeedsCaptcha ? "CAPTCHA فعال است؛ پس از تأیید معتبر سامانه ادامه می‌یابد." : "منتظر نتیجه رسمی یا رسید سامانه هستیم.")
-                        : "علت نقص یا خطای دکمه نهایی در پرونده ذخیره شد.");
+            {
+                ShowBalloon(profileReady ? "پرونده آماده مرحله امنیتی است" : "پرونده نیازمند بررسی است",
+                    profileReady
+                        ? "فرم آماده شد؛ دکمه رسمی ثبت یک‌بار برای نمایش CAPTCHA فعال می‌شود. حل و تأیید CAPTCHA فقط توسط اپراتور انجام می‌شود."
+                        : "علت نقص یا خطا در پرونده ذخیره شد.");
+                // The queue may click the portal's official Submit button once per
+                // prepared attempt to request the portal's capacity/CAPTCHA response.
+                // CAPTCHA completion and all security confirmation remain manual.
+                if (profileReady)
+                    await OpenCaptchaForCurrentFormAsync(requireOperatorApproval: true);
+            }
         }
         catch (Exception ex)
         {
             LocalData.Log("خطا", "انتقال اطلاعات فرم ناموفق بود: " + ex.Message);
             profile.Status = "نیازمند بررسی";
-            profile.LastError = ShortError(ex.Message);
+            profile.LastError = ShortError($"آدرس جاری: {browser.Source} | {ex.Message}");
             profile.LastResult = "خطا هنگام تکمیل فرم؛ پرونده بعدی در چرخه صف بررسی می‌شود.";
             SaveProfileObject(profile);
             SetActiveApplicant(null);
@@ -3381,8 +4033,42 @@ internal sealed class MainForm : Form
             throw new InvalidOperationException("سامانه فایل انتخاب‌شده را در ورودی تذکره تأیید نکرد.");
     }
 
+    private void MarkActiveApplicantForReview(string issue, string result)
+    {
+        if (!activeApplicantId.HasValue) return;
+
+        ApplicantProfile? profile = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == activeApplicantId.Value);
+        if (profile == null)
+        {
+            SetActiveApplicant(null);
+            return;
+        }
+
+        profile.Status = "نیازمند بررسی";
+        profile.LastError = ShortError(issue, 900);
+        profile.LastResult = result;
+        SaveProfileObject(profile);
+        SetActiveApplicant(null);
+        submissionFlowOpenedUtc = DateTime.MinValue;
+        submissionResultWaitStartedUtc = DateTime.MinValue;
+        LocalData.Log("اعتبارسنجی پرونده", $"پرونده با شناسه {profile.Id} به علت نقص اطلاعات فرم به بررسی دستی منتقل شد.");
+        ReloadQueue();
+        ReloadProfiles();
+        RefreshDashboardIfVisible();
+    }
+
     private async Task<bool> OpenCaptchaForCurrentFormAsync(bool requireOperatorApproval = true)
     {
+        // Prevent a second official Submit click while the current attempt is
+        // awaiting CAPTCHA completion or a portal result, even if no profile is selected.
+        if (submissionFlowOpenedUtc != DateTime.MinValue)
+        {
+            browserStatus.Text = "تلاش جاری هنوز تعیین تکلیف نشده است؛ ارسال دوباره مسدود شد.";
+            if (requireOperatorApproval)
+                ShowBalloon("تلاش قبلی هنوز فعال است", "تا دریافت نتیجه CAPTCHA یا پاسخ ظرفیت، Submit دیگری انجام نمی‌شود.");
+            return false;
+        }
+
         if (!webReady || browser.CoreWebView2 == null)
         {
             browserStatus.Text = "مرورگر داخلی آماده نیست؛ دکمه رسمی زده نشد.";
@@ -3390,15 +4076,8 @@ internal sealed class MainForm : Form
             return false;
         }
 
-        if (requireOperatorApproval)
-        {
-            DialogResult approval = MessageBox.Show(
-                "این مرحله دکمه رسمی Submit خود سامانه را فعال می‌کند. پس از آن باید CAPTCHA را شخصاً تکمیل کنید؛ سامانه خودش فرم را پس از تأیید معتبر ارسال می‌کند.\n\nآیا اطلاعات و فایل تذکره را بازبینی کرده‌اید و می‌خواهید پنجره تأیید امنیتی باز شود؟",
-                "تأیید اپراتور", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-            if (approval != DialogResult.Yes) return false;
-        }
-
-        lastSubmitNeedsCaptcha = false;
+        // No extra operator confirmation dialog: this action is explicitly initiated
+        // by the user or queue workflow. CAPTCHA remains human-completed by the operator.
         const string script = """
             (() => {
               const form = document.querySelector('form.appointment-form');
@@ -3431,6 +4110,12 @@ internal sealed class MainForm : Form
             {
                 case "SUBMIT_CLICKED_CHECK_CAPTCHA":
                 {
+                    // Start the operator's eight-second wake-up window immediately
+                    // after the official click, before the best-effort DOM detection.
+                    submissionFlowOpenedUtc = DateTime.UtcNow;
+                    captchaTimeoutNotified = false;
+                    submissionResultWaitStartedUtc = DateTime.MinValue;
+
                     // Give the portal time to create/show its CAPTCHA modal after
                     // the official click, then launch the user's notification script.
                     bool captchaVisible = false;
@@ -3462,49 +4147,81 @@ internal sealed class MainForm : Form
 
                     if (captchaVisible)
                     {
-                        lastSubmitNeedsCaptcha = true;
                         screenshotHelperLaunchedForCurrentCaptcha = false;
-                        submissionFlowOpenedUtc = DateTime.UtcNow;
-                        browserStatus.Text = "پنجره CAPTCHA باز شد؛ اعلان در حال اجراست.";
+                        if (activeApplicantId.HasValue)
+                        {
+                            ApplicantProfile? active = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == activeApplicantId.Value);
+                            if (active != null)
+                            {
+                                active.Status = "در حال تکمیل";
+                                active.LastResult = "دکمه رسمی یک‌بار فعال شد؛ منتظر تکمیل CAPTCHA توسط اپراتور هستیم.";
+                                SaveProfileObject(active);
+                                ReloadQueue(); ReloadProfiles();
+                            }
+                        }
+                        browserStatus.Text = "پنجره CAPTCHA باز شد؛ منتظر تکمیل و تأیید انسانی هستیم.";
                         LocalData.Log("تأیید امنیتی", "پنجره CAPTCHA پس از کلیک رسمی شناسایی شد.");
                         await RunScreenshotHelperForCaptchaAsync();
                         return true;
                     }
-
-                    lastSubmitNeedsCaptcha = false;
                     screenshotHelperLaunchedForCurrentCaptcha = false;
-                    submissionFlowOpenedUtc = DateTime.UtcNow;
-                    browserStatus.Text = "پس از کلیک رسمی، پنجره CAPTCHA شناسایی نشد؛ نتیجه سامانه پایش می‌شود.";
-                    LocalData.Log("ارسال رسمی", "پس از کلیک رسمی، CAPTCHA طی ۹ ثانیه ظاهر نشد؛ نتیجه سامانه پایش می‌شود.");
+                    submissionResultWaitStartedUtc = DateTime.UtcNow;
+                    if (activeApplicantId.HasValue)
+                    {
+                        ApplicantProfile? active = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == activeApplicantId.Value);
+                        if (active != null)
+                        {
+                            active.Status = "در حال تکمیل";
+                            active.LastResult = "اقدام رسمی آغاز شد؛ منتظر پاسخ سامانه هستیم.";
+                            SaveProfileObject(active);
+                            ReloadQueue(); ReloadProfiles();
+                        }
+                    }
+                    browserStatus.Text = "پس از اقدام کاربر، پنجره CAPTCHA شناسایی نشد؛ نتیجه سامانه پایش می‌شود.";
+                    LocalData.Log("ارسال رسمی", "دکمه رسمی فعال شد؛ CAPTCHA طی ۹ ثانیه ظاهر نشد و نتیجه سامانه پایش می‌شود.");
                     return true;
                 }
                 case "SUBMIT_CLICKED_NO_CAPTCHA":
-                    lastSubmitNeedsCaptcha = false;
                     screenshotHelperLaunchedForCurrentCaptcha = false;
                     submissionFlowOpenedUtc = DateTime.UtcNow;
-                    browserStatus.Text = "CAPTCHA در صفحه جاری شناسایی نشد؛ دکمه رسمی سامانه اجرا شد و نتیجه پایش می‌شود.";
-                    LocalData.Log("ارسال رسمی", "در صفحه جاری نشانه CAPTCHA وجود نداشت؛ دکمه رسمی Submit اجرا شد و نتیجه سامانه پایش می‌شود.");
+                    submissionResultWaitStartedUtc = DateTime.UtcNow;
+                    if (activeApplicantId.HasValue)
+                    {
+                        ApplicantProfile? active = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == activeApplicantId.Value);
+                        if (active != null)
+                        {
+                            active.Status = "در حال تکمیل";
+                            active.LastResult = "اقدام نهایی با تأیید کاربر آغاز شد؛ منتظر پاسخ سامانه هستیم.";
+                            SaveProfileObject(active);
+                            ReloadQueue(); ReloadProfiles();
+                        }
+                    }
+                    browserStatus.Text = "CAPTCHA شناسایی نشد؛ نتیجه اقدام رسمی پایش می‌شود.";
+                    LocalData.Log("ارسال رسمی", "اقدام رسمی انجام شد؛ CAPTCHA شناسایی نشد و نتیجه سامانه پایش می‌شود.");
                     return true;
                 case "CAPTCHA_PRESENT_PAUSE":
-                    lastSubmitNeedsCaptcha = true;
                     browserStatus.Text = "CAPTCHA در صفحه وجود دارد اما پنجره آن باز نشد؛ ادامه خودکار متوقف شد.";
                     LocalData.Log("تأیید امنیتی", "CAPTCHA شناسایی شد اما پنجره آن باز نشد؛ برای جلوگیری از دورزدن کنترل، پرونده متوقف شد.");
                     if (requireOperatorApproval) MessageBox.Show("CAPTCHA در صفحه شناسایی شد، اما پنجره تأیید باز نشد. صفحه را بررسی کنید.");
                     break;
                 case "INVALID_BIRTH_DATE":
-                    browserStatus.Text = "تاریخ تولد نامعتبر است؛ دکمه نهایی زده نشد.";
+                    MarkActiveApplicantForReview("تاریخ تولد در فرم رسمی نامعتبر است؛ قالب مورد انتظار YYYY/MM/DD است.", "تاریخ تولد نامعتبر بود؛ پرونده برای اصلاح به بررسی منتقل شد.");
+                    browserStatus.Text = "تاریخ تولد نامعتبر است؛ دکمه نهایی زده نشد و پرونده برای اصلاح ثبت شد.";
                     if (requireOperatorApproval) MessageBox.Show("تاریخ تولد باید با قالب YYYY/MM/DD و تاریخ معتبر وارد شود.");
                     break;
                 case "FILE_REQUIRED":
-                    browserStatus.Text = "فایل تذکره در فرم انتخاب نشده است؛ دکمه نهایی زده نشد.";
+                    MarkActiveApplicantForReview("فایل تذکره در فرم رسمی انتخاب نشده یا قابل خواندن نیست.", "مدرک در ورودی فرم موجود نبود؛ پرونده برای اصلاح به بررسی منتقل شد.");
+                    browserStatus.Text = "فایل تذکره در فرم انتخاب نشده است؛ دکمه نهایی زده نشد و پرونده برای اصلاح ثبت شد.";
                     if (requireOperatorApproval) MessageBox.Show("فایل تذکره در فرم انتخاب نشده است. ابتدا پرونده را دوباره تکمیل کنید یا فایل را دستی انتخاب کنید.");
                     break;
                 case "INVALID_FIELDS":
-                    browserStatus.Text = "فرم هنوز فیلد اجباری خالی یا نامعتبر دارد؛ دکمه نهایی زده نشد.";
+                    MarkActiveApplicantForReview("یک یا چند فیلد اجباری فرم رسمی خالی یا نامعتبر است.", "اعتبارسنجی فرم ناموفق بود؛ پرونده برای اصلاح به بررسی منتقل شد.");
+                    browserStatus.Text = "فرم هنوز فیلد اجباری خالی یا نامعتبر دارد؛ دکمه نهایی زده نشد و پرونده ثبت شد.";
                     if (requireOperatorApproval) MessageBox.Show("فرم هنوز فیلد اجباری خالی یا نامعتبر دارد. پیام خود سامانه را بررسی کنید.");
                     break;
                 case string invalidFields when invalidFields.StartsWith("INVALID_FIELDS:", StringComparison.Ordinal):
                     string fieldNames = invalidFields.Substring("INVALID_FIELDS:".Length);
+                    MarkActiveApplicantForReview("فیلدهای نامعتبر فرم: " + fieldNames, "اعتبارسنجی فرم ناموفق بود؛ نام فیلدهای نیازمند اصلاح در پرونده ذخیره شد.");
                     browserStatus.Text = "فیلدهای نامعتبر فرم: " + ShortError(fieldNames, 220);
                     LocalData.Log("اعتبارسنجی فرم", "فیلدهای مانع کلیک نهایی: " + fieldNames);
                     if (requireOperatorApproval) MessageBox.Show("این فیلدها باید تکمیل یا اصلاح شوند؛ دکمه نهایی زده نشد:\n" + fieldNames);
@@ -3595,24 +4312,56 @@ internal sealed class MainForm : Form
         if (!e.IsSuccess)
         {
             browserStatus.Text = "بارگذاری صفحه کامل نشد: " + e.WebErrorStatus;
+            if (receiptReturnNavigationPending)
+            {
+                receiptReturnNavigationPending = false;
+                receiptSavedForCurrentPage = true;
+                lastAvailabilityProbeUtc = DateTime.UtcNow;
+                LocalData.Log("پایش سامانه", "بازگشت از صفحه رسید به فرم رسمی ناموفق شد؛ تلاش مجدد پس از فاصله کنترل‌شده انجام می‌شود.");
+            }
             if (activeApplicantId.HasValue && submissionFlowOpenedUtc != DateTime.MinValue)
             {
                 ApplicantProfile? failed = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == activeApplicantId.Value);
                 if (failed != null)
                 {
                     failed.Status = "نیازمند بررسی";
-                    failed.LastError = "خطای بارگذاری/ارسال صفحه: " + e.WebErrorStatus;
+                    failed.LastError = ShortError($"آدرس جاری: {browser.Source} | خطای بارگذاری/ارسال صفحه: {e.WebErrorStatus}");
                     failed.LastResult = "نتیجه ارسال نامشخص؛ برای جلوگیری از ارسال تکراری بررسی لازم است.";
                     SaveProfileObject(failed);
                     LocalData.Log("خطای ثبت", $"خطای ناوبری برای پرونده {failed.Get("name")}: {e.WebErrorStatus}");
                 }
                 SetActiveApplicant(null);
                 submissionFlowOpenedUtc = DateTime.MinValue;
+                submissionResultWaitStartedUtc = DateTime.MinValue;
                 ReloadQueue(); ReloadProfiles();
+            }
+            else if (appSettings.AutoQueueEnabled && activeApplicantId.HasValue)
+            {
+                ApplicantProfile? waiting = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == activeApplicantId.Value);
+                if (waiting?.Status == "در انتظار ظرفیت")
+                {
+                    string address = browser.Source?.ToString() ?? OfficialUrl;
+                    if (Uri.TryCreate(address, UriKind.Absolute, out Uri? uri))
+                        address = uri.GetLeftPart(UriPartial.Path);
+                    string error = ShortError($"خطای شبکه در پایش: {e.WebErrorStatus} | آدرس: {address}");
+                    if (!string.Equals(waiting.LastError, error, StringComparison.Ordinal))
+                    {
+                        waiting.LastError = error;
+                        waiting.LastResult = "خطای موقت شبکه هنگام پایش ثبت شد؛ پرونده در انتظار ظرفیت حفظ می‌شود.";
+                        SaveProfileObject(waiting);
+                        LocalData.Log("خطای پایش", $"خطای شبکه برای پرونده {waiting.Get("name")} ثبت شد؛ پایش با فاصله کنترل‌شده ادامه می‌یابد.");
+                        ReloadQueue(); ReloadProfiles();
+                    }
+                }
             }
             return;
         }
         await CheckReceiptRouteAsync();
+        if (receiptReturnNavigationPending)
+        {
+            receiptReturnNavigationPending = false;
+            lastAvailabilityProbeUtc = DateTime.MinValue;
+        }
         string currentUrl = browser.Source?.ToString() ?? string.Empty;
         if (!IsReceiptUrl(currentUrl) && submissionFlowOpenedUtc != DateTime.MinValue)
             await HandleUnexpectedSubmissionNavigationAsync(currentUrl);
@@ -3668,6 +4417,7 @@ internal sealed class MainForm : Form
                 "HTML: yes" + Environment.NewLine + "TXT: yes" + Environment.NewLine + "PNG: " + (pngSaved ? "yes" : "no") + Environment.NewLine + "PDF: " + (pdfSaved ? "yes" : "no"), new UTF8Encoding(false));
 
             receiptSavedForCurrentPage = true; lastSavedUrl = url; receiptRetryAfter = DateTime.MinValue;
+            receiptReturnNavigationPending = false;
             if (activeApplicantId.HasValue)
             {
                 ApplicantProfile? active = LocalData.LoadProfiles().FirstOrDefault(p => p.Id == activeApplicantId.Value);
@@ -3682,6 +4432,7 @@ internal sealed class MainForm : Form
                 SetActiveApplicant(null);
             }
             submissionFlowOpenedUtc = DateTime.MinValue;
+            submissionResultWaitStartedUtc = DateTime.MinValue;
             lastAvailabilityProbeUtc = DateTime.MinValue;
             unavailableCheckCount = 0;
             LocalData.Log("رسید", "رسید از مسیر رسمی ذخیره شد: " + folder);
@@ -3829,10 +4580,23 @@ internal sealed class MainForm : Form
         lastPowerRequestUtc = DateTime.UtcNow;
     }
 
+    private void ReleaseWindowsAwake()
+    {
+        SetThreadExecutionState(EsContinuous);
+        lastPowerRequestUtc = DateTime.MinValue;
+    }
+
     private void UpdateClock()
     {
         if (globalStatus.IsDisposed) return;
-        if (DateTime.UtcNow - lastPowerRequestUtc > TimeSpan.FromMinutes(1)) KeepWindowsAwake();
+        if (appSettings.AutoQueueEnabled)
+        {
+            if (DateTime.UtcNow - lastPowerRequestUtc > TimeSpan.FromMinutes(1)) KeepWindowsAwake();
+        }
+        else if (lastPowerRequestUtc != DateTime.MinValue)
+        {
+            ReleaseWindowsAwake();
+        }
         string mode = appSettings.AutoQueueEnabled ? "حالت ۲۴ ساعته فعال" : "پایش دستی";
         globalStatus.Text = (webReady ? "● مرورگر آماده" : "● آماده‌سازی مرورگر") + " | " + mode + " | " + DateTime.Now.ToString("HH:mm:ss");
     }
@@ -3845,6 +4609,8 @@ internal sealed class MainForm : Form
             routeTimer.Stop();
             clockTimer.Stop();
             queueTimer.Stop();
+            mashhadScheduleTimer.Stop();
+            captchaAlarmTimer.Stop();
             SetThreadExecutionState(EsContinuous);
             return;
         }
@@ -3856,7 +4622,7 @@ internal sealed class MainForm : Form
             tray.ShowBalloonTip(5000);
             return;
         }
-        routeTimer.Stop(); clockTimer.Stop(); queueTimer.Stop(); SetThreadExecutionState(EsContinuous);
+        routeTimer.Stop(); clockTimer.Stop(); queueTimer.Stop(); mashhadScheduleTimer.Stop(); captchaAlarmTimer.Stop(); SetThreadExecutionState(EsContinuous);
         LocalData.Log("برنامه", "برنامه به‌طور کامل بسته شد.");
     }
 
@@ -3864,7 +4630,7 @@ internal sealed class MainForm : Form
     {
         if (disposing)
         {
-            routeTimer.Dispose(); clockTimer.Dispose(); queueTimer.Dispose(); SetThreadExecutionState(EsContinuous);
+            routeTimer.Dispose(); clockTimer.Dispose(); queueTimer.Dispose(); mashhadScheduleTimer.Dispose(); captchaAlarmTimer.Dispose(); SetThreadExecutionState(EsContinuous);
             tray.Visible = false; tray.Dispose(); browser.Dispose();
         }
         base.Dispose(disposing);
