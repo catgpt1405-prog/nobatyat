@@ -4060,8 +4060,8 @@ internal sealed class MainForm : Form
     private async Task<bool> OpenCaptchaForCurrentFormAsync(bool requireOperatorApproval = true)
     {
         // Prevent a second official Submit click while the current attempt is
-        // awaiting CAPTCHA completion or a portal result.
-        if (activeApplicantId.HasValue && submissionFlowOpenedUtc != DateTime.MinValue)
+        // awaiting CAPTCHA completion or a portal result, even if no profile is selected.
+        if (submissionFlowOpenedUtc != DateTime.MinValue)
         {
             browserStatus.Text = "تلاش جاری هنوز تعیین تکلیف نشده است؛ ارسال دوباره مسدود شد.";
             if (requireOperatorApproval)
