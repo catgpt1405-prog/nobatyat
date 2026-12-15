@@ -1984,7 +1984,7 @@ internal sealed class MainForm : Form
         AddGridColumn(queueGrid, "Note", "یادداشت", 18);
         AddGridColumn(queueGrid, "Error", "آخرین خطا / نتیجه", 24);
         page.Controls.Add(queueGrid, 0, 1);
-        page.Controls.Add(new Label { Text = "هر بار فقط یک پرونده در یک نشست مرورگر پردازش می‌شود. پس از خطای پرونده، علت در پرونده ثبت و مورد بعدی آماده می‌شود. در صورت پیام تکمیل ظرفیت، همان پرونده در انتظار ظرفیت می‌ماند و هر چهار بررسی یک‌بار صفحه تازه‌سازی می‌شود. CAPTCHA طبق کنترل رسمی سامانه نیازمند تأیید معتبر است.", Dock = DockStyle.Fill, ForeColor = AppTheme.Muted, Font = AppTheme.Small, TextAlign = ContentAlignment.MiddleRight }, 0, 2);
+        page.Controls.Add(new Label { Text = "هر بار فقط یک پرونده در یک نشست مرورگر پردازش می‌شود. پرونده‌های دریافت‌شده از تلگرام بعد از تأیید پرداخت وارد صف می‌شوند، اما تا تکمیل همه فیلدهای اجباری فرم (از جمله محل ثبت‌نام) توسط اپراتور به‌طور خودکار ارسال نمی‌شوند. پس از خطا، علت در همان پرونده ثبت می‌شود. در صورت پیام تکمیل ظرفیت، همان پرونده در انتظار ظرفیت می‌ماند. CAPTCHA فقط با تأیید معتبر سامانه ادامه می‌یابد.", Dock = DockStyle.Fill, ForeColor = AppTheme.Muted, Font = AppTheme.Small, TextAlign = ContentAlignment.MiddleRight }, 0, 2);
         ReloadQueue();
         return page;
     }
