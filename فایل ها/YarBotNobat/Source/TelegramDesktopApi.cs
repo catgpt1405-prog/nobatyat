@@ -48,6 +48,13 @@ internal sealed class TelegramDesktopPairResponse
     [JsonPropertyName("error")] public string Error { get; set; } = "";
 }
 
+internal sealed class TelegramDesktopPaymentInstructionsResponse
+{
+    [JsonPropertyName("ok")] public bool Ok { get; set; }
+    [JsonPropertyName("value")] public string Value { get; set; } = "";
+    [JsonPropertyName("error")] public string Error { get; set; } = "";
+}
+
 internal sealed class TelegramDesktopApiException(string message, HttpStatusCode statusCode) : Exception(message)
 {
     public HttpStatusCode StatusCode { get; } = statusCode;
@@ -102,6 +109,25 @@ internal static class TelegramDesktopApi
         if (result?.Ok != true || result.Token.Length < 40)
             throw new InvalidOperationException(result?.Error ?? "پاسخ جفت‌سازی معتبر نیست.");
         return result.Token;
+    }
+
+    public static async Task<string> GetPaymentInstructionsAsync(string baseUrl, string token, CancellationToken cancellationToken = default)
+    {
+        using HttpRequestMessage request = CreateRequest(HttpMethod.Get, baseUrl, token, "/api/desktop/settings/payment-instructions");
+        using HttpResponseMessage response = await Client.SendAsync(request, cancellationToken);
+        await EnsureSuccessAsync(response, cancellationToken);
+        await using Stream stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        TelegramDesktopPaymentInstructionsResponse? result = await JsonSerializer.DeserializeAsync<TelegramDesktopPaymentInstructionsResponse>(stream, JsonOptions, cancellationToken);
+        if (result?.Ok != true) throw new InvalidOperationException(result?.Error ?? "پاسخ راهنمای پرداخت معتبر نیست.");
+        return result.Value ?? "";
+    }
+
+    public static async Task SavePaymentInstructionsAsync(string baseUrl, string token, string value, CancellationToken cancellationToken = default)
+    {
+        using HttpRequestMessage request = CreateRequest(HttpMethod.Put, baseUrl, token, "/api/desktop/settings/payment-instructions");
+        request.Content = JsonContent.Create(new { value }, options: JsonOptions);
+        using HttpResponseMessage response = await Client.SendAsync(request, cancellationToken);
+        await EnsureSuccessAsync(response, cancellationToken);
     }
 
     public static async Task<List<TelegramDesktopRequest>> GetRequestsAsync(string baseUrl, string token, CancellationToken cancellationToken = default)
