@@ -1,4 +1,5 @@
 name: Build YarBotNobat (Windows)
+# Keep the isolated-browser branch buildable before merging.
 
 on:
   pull_request:
