@@ -4027,6 +4027,26 @@ internal sealed class MainForm : Form
                     active.ReceiptFolder = folder;
                     active.LastError = "";
                     active.LastResult = "ثبت موفق؛ رسید در پوشه بایگانی ذخیره شد.";
+                    if (pdfSaved && !string.IsNullOrWhiteSpace(active.TelegramCaseCode))
+                    {
+                        try
+                        {
+                            string telegramToken = GetTelegramApiToken();
+                            if (telegramToken.Length < 40)
+                                throw new InvalidOperationException("توکن اتصال ربات در تنظیمات برنامه ذخیره نشده است.");
+                            await TelegramDesktopApi.SendAppointmentPdfAsync(
+                                appSettings.TelegramApiBaseUrl, telegramToken, active.TelegramCaseCode,
+                                Path.Combine(folder, "receipt.pdf"));
+                            active.LastResult = "نوبت دریافت شد؛ فایل PDF رسید نوبت به کاربر تلگرام ارسال شد.";
+                            LocalData.Log("ربات تلگرام", "PDF نوبت پرونده " + active.TelegramCaseCode + " به تلگرام ارسال شد.");
+                        }
+                        catch (Exception sendError)
+                        {
+                            active.LastError = "ارسال PDF نوبت به تلگرام ناموفق بود: " + sendError.Message;
+                            LocalData.Log("خطای ربات تلگرام", active.LastError);
+                            ShowBalloon("ارسال PDF نوبت ناموفق بود", "اتصال Worker و توکن را در بخش ربات تلگرام بررسی کنید.");
+                        }
+                    }
                     SaveProfileObject(active);
                 }
                 SetActiveApplicant(null);
@@ -4215,6 +4235,10 @@ internal sealed class MainForm : Form
         if (disposing)
         {
             routeTimer.Dispose(); clockTimer.Dispose(); queueTimer.Dispose(); SetThreadExecutionState(EsContinuous);
+            foreach (string temporary in temporaryReceiptFiles)
+            {
+                try { if (File.Exists(temporary)) File.Delete(temporary); } catch { }
+            }
             tray.Visible = false; tray.Dispose(); browser.Dispose();
         }
         base.Dispose(disposing);
@@ -4231,6 +4255,16 @@ internal sealed class MainForm : Form
         public string Status { get; set; } = "";
         public string Error { get; set; } = "";
         public string Note { get; set; } = "";
+    }
+    private sealed class TelegramRequestGridRow
+    {
+        public string CaseCode { get; set; } = "";
+        public string FullName { get; set; } = "";
+        public string Phone { get; set; } = "";
+        public string TelegramId { get; set; } = "";
+        public string Payment { get; set; } = "";
+        public string Status { get; set; } = "";
+        public string CreatedAt { get; set; } = "";
     }
     private sealed class ReceiptGridRow { public string Folder { get; set; } = ""; public string Saved { get; set; } = ""; public string Files { get; set; } = ""; }
     private sealed class LogGridRow { public string Time { get; set; } = ""; public string Category { get; set; } = ""; public string Message { get; set; } = ""; }
