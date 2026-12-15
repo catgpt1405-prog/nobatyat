@@ -1,0 +1,32 @@
+name: Build YarBotNobat (Windows)
+
+on:
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'فایل ها/YarBotNobat/**'
+      - '.github/workflows/yarbotnobat-build.yml'
+  push:
+    branches: [ main ]
+    paths:
+      - 'فایل ها/YarBotNobat/**'
+      - '.github/workflows/yarbotnobat-build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Restore YarBotNobat
+        run: dotnet restore "فایل ها/YarBotNobat/Source/YarBotNobat.csproj"
+      - name: Build YarBotNobat
+        run: dotnet build "فایل ها/YarBotNobat/Source/YarBotNobat.csproj" -c Release --no-restore
