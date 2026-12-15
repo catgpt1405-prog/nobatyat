@@ -58,6 +58,7 @@ internal sealed class ApplicantProfile
     public string DocumentPath { get; set; } = "";
     public string Status { get; set; } = "پیش‌نویس";
     public string ReceiptFolder { get; set; } = "";
+    public string TelegramCaseCode { get; set; } = "";
     public string CreatedAt { get; set; } = DateTime.Now.ToString("O");
     public string UpdatedAt { get; set; } = DateTime.Now.ToString("O");
     public int AttemptCount { get; set; }
@@ -1020,6 +1021,8 @@ internal sealed class YarBotAppSettings
     public bool StartWithWindows { get; set; } = true;
     // Persisted so a restart never silently starts a second applicant while one is awaiting review.
     public string ActiveApplicantId { get; set; } = "";
+    public string TelegramApiBaseUrl { get; set; } = "https://komakyar-mohajer-db.catgpt1405.workers.dev";
+    public string TelegramApiTokenProtected { get; set; } = "";
 }
 
 internal static class AppSettingsStore
@@ -1487,6 +1490,13 @@ internal sealed class MainForm : Form
     private readonly DataGridView queueGrid = CreateGrid();
     private readonly DataGridView receiptsGrid = CreateGrid();
     private readonly DataGridView logsGrid = CreateGrid();
+    private readonly DataGridView telegramRequestsGrid = CreateGrid();
+    private readonly TextBox telegramApiUrlBox = new() { Font = AppTheme.Body, BorderStyle = BorderStyle.FixedSingle, RightToLeft = RightToLeft.No };
+    private readonly TextBox telegramApiTokenBox = new() { Font = AppTheme.Body, BorderStyle = BorderStyle.FixedSingle, UseSystemPasswordChar = true };
+    private readonly Label telegramApiStatusLabel = new() { AutoSize = true, Font = AppTheme.Small, ForeColor = AppTheme.Muted };
+    private readonly List<string> temporaryReceiptFiles = [];
+    private List<TelegramDesktopRequest> telegramRequests = [];
+    private bool telegramRequestBusy;
     private readonly WebView2 browser = new() { Dock = DockStyle.Fill };
     private readonly Panel pageHost = new() { Dock = DockStyle.Fill, BackColor = AppTheme.Background };
     private readonly Dictionary<string, Control> pageCache = new(StringComparer.OrdinalIgnoreCase);
@@ -1518,6 +1528,7 @@ internal sealed class MainForm : Form
     private readonly System.Windows.Forms.Timer routeTimer = new() { Interval = 2000 };
     private readonly System.Windows.Forms.Timer clockTimer = new() { Interval = 1000 };
     private readonly System.Windows.Forms.Timer queueTimer = new() { Interval = 1000 };
+    private readonly System.Windows.Forms.Timer telegramRefreshTimer = new() { Interval = 20000 };
     private bool webReady;
     private bool isSavingReceipt;
     private bool receiptSavedForCurrentPage;
@@ -1576,6 +1587,12 @@ internal sealed class MainForm : Form
         ConfigureTray();
         routeTimer.Tick += async (_, _) => await CheckReceiptRouteAsync();
         routeTimer.Start();
+        telegramRefreshTimer.Tick += async (_, _) =>
+        {
+            if (currentPage == "telegram" && !telegramRequestBusy)
+                await ReloadTelegramRequestsAsync(showErrors: false);
+        };
+        telegramRefreshTimer.Start();
         clockTimer.Tick += (_, _) => UpdateClock();
         clockTimer.Start();
         queueTimer.Tick += async (_, _) => await AutoQueueTickAsync();
@@ -1623,6 +1640,7 @@ internal sealed class MainForm : Form
         nav.Controls.Add(NavButton("◫   نمای کلی", "dashboard"));
         nav.Controls.Add(NavButton("▤   پرونده متقاضیان", "applicants"));
         nav.Controls.Add(NavButton("⇄   صف پردازش", "queue"));
+        nav.Controls.Add(NavButton("✉   ربات تلگرام / رسید بانکی", "telegram"));
         nav.Controls.Add(NavButton("◎   پایش و مرورگر", "browser"));
         nav.Controls.Add(NavButton("▣   بایگانی رسیدها", "receipts"));
         nav.Controls.Add(NavButton("≡   گزارش فعالیت", "logs"));
@@ -1690,6 +1708,7 @@ internal sealed class MainForm : Form
             "dashboard" => "نمای کلی",
             "applicants" => "مدیریت متقاضیان",
             "queue" => "صف پردازش متقاضیان",
+            "telegram" => "اتصال ربات تلگرام و بررسی رسید بانکی",
             "browser" => "پایش و فرم رسمی",
             "receipts" => "بایگانی رسیدها",
             "logs" => "گزارش فعالیت",
@@ -1701,6 +1720,7 @@ internal sealed class MainForm : Form
             "dashboard" => "نمای لحظه‌ای پرونده‌ها، رسیدها و وضعیت سامانه",
             "applicants" => "ثبت، ویرایش و نگهداری اطلاعات متقاضیان",
             "queue" => "پردازش کنترل‌شده پرونده‌ها به‌ترتیب، بدون ارسال تکراری",
+            "telegram" => "مشاهده رسیدهای بانکی، تأیید پرداخت و ارسال خودکار PDF نوبت",
             "browser" => "مرورگر داخلی برای فرم رسمی و تشخیص صفحه رسید",
             "receipts" => "رسیدهای بایگانی‌شده و فایل‌های قابل مشاهده",
             "logs" => "سوابق خطاها، تغییر وضعیت‌ها و عملیات برنامه",
@@ -1723,6 +1743,7 @@ internal sealed class MainForm : Form
                 "dashboard" => BuildDashboardPage(),
                 "applicants" => BuildApplicantsPage(),
                 "queue" => BuildQueuePage(),
+                "telegram" => BuildTelegramPage(),
                 "browser" => BuildBrowserPage(),
                 "receipts" => BuildReceiptsPage(),
                 "logs" => BuildLogsPage(),
@@ -1963,9 +1984,379 @@ internal sealed class MainForm : Form
         AddGridColumn(queueGrid, "Note", "یادداشت", 18);
         AddGridColumn(queueGrid, "Error", "آخرین خطا / نتیجه", 24);
         page.Controls.Add(queueGrid, 0, 1);
-        page.Controls.Add(new Label { Text = "هر بار فقط یک پرونده در یک نشست مرورگر پردازش می‌شود. پس از خطای پرونده، علت در پرونده ثبت و مورد بعدی آماده می‌شود. در صورت پیام تکمیل ظرفیت، همان پرونده در انتظار ظرفیت می‌ماند و هر چهار بررسی یک‌بار صفحه تازه‌سازی می‌شود. CAPTCHA طبق کنترل رسمی سامانه نیازمند تأیید معتبر است.", Dock = DockStyle.Fill, ForeColor = AppTheme.Muted, Font = AppTheme.Small, TextAlign = ContentAlignment.MiddleRight }, 0, 2);
+        page.Controls.Add(new Label { Text = "هر بار فقط یک پرونده در یک نشست مرورگر پردازش می‌شود. پرونده‌های دریافت‌شده از تلگرام بعد از تأیید پرداخت وارد صف می‌شوند، اما تا تکمیل همه فیلدهای اجباری فرم (از جمله محل ثبت‌نام) توسط اپراتور به‌طور خودکار ارسال نمی‌شوند. پس از خطا، علت در همان پرونده ثبت می‌شود. در صورت پیام تکمیل ظرفیت، همان پرونده در انتظار ظرفیت می‌ماند. CAPTCHA فقط با تأیید معتبر سامانه ادامه می‌یابد.", Dock = DockStyle.Fill, ForeColor = AppTheme.Muted, Font = AppTheme.Small, TextAlign = ContentAlignment.MiddleRight }, 0, 2);
         ReloadQueue();
         return page;
+    }
+
+    private Control BuildTelegramPage()
+    {
+        var page = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new Padding(0, 6, 4, 8), BackColor = AppTheme.Background };
+        page.RowStyles.Add(new RowStyle(SizeType.Absolute, 164));
+        page.RowStyles.Add(new RowStyle(SizeType.Absolute, 54));
+        page.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+        var config = Card("اتصال امن به کمک‌یار مهاجر", "توکن فقط روی همین حساب ویندوز و به‌صورت DPAPI محافظت‌شده ذخیره می‌شود.");
+        config.Dock = DockStyle.Fill;
+        var urlLabel = new Label { Text = "نشانی Worker:", AutoSize = true, Font = AppTheme.Body, ForeColor = AppTheme.Text, Location = new Point(18, 77) };
+        telegramApiUrlBox.Text = appSettings.TelegramApiBaseUrl;
+        telegramApiUrlBox.PlaceholderText = "https://your-worker.workers.dev";
+        telegramApiUrlBox.Location = new Point(125, 72);
+        telegramApiUrlBox.Height = 30;
+        telegramApiUrlBox.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        var tokenLabel = new Label { Text = "توکن اتصال:", AutoSize = true, Font = AppTheme.Body, ForeColor = AppTheme.Text, Location = new Point(18, 116) };
+        telegramApiTokenBox.Text = "";
+        telegramApiTokenBox.PlaceholderText = "برای تغییر توکن وارد کنید؛ خالی = حفظ توکن قبلی";
+        telegramApiTokenBox.Location = new Point(125, 111);
+        telegramApiTokenBox.Height = 30;
+        telegramApiTokenBox.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        var save = MakeButton("ذخیره اتصال", true, 125, (_, _) => SaveTelegramConnection());
+        save.Location = new Point(560, 69);
+        save.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        var refresh = MakeButton("دریافت درخواست‌ها", false, 150, async (_, _) => await ReloadTelegramRequestsAsync());
+        refresh.Location = new Point(560, 108);
+        refresh.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        telegramApiStatusLabel.Location = new Point(730, 82);
+        config.Controls.AddRange([urlLabel, telegramApiUrlBox, tokenLabel, telegramApiTokenBox, save, refresh, telegramApiStatusLabel]);
+        config.Resize += (_, _) =>
+        {
+            int right = config.ClientSize.Width - 22;
+            save.Left = right - save.Width;
+            refresh.Left = right - refresh.Width;
+            int inputWidth = Math.Max(220, save.Left - telegramApiUrlBox.Left - 14);
+            telegramApiUrlBox.Width = inputWidth;
+            telegramApiTokenBox.Width = inputWidth;
+            telegramApiStatusLabel.Left = Math.Min(config.ClientSize.Width - telegramApiStatusLabel.Width - 18, refresh.Right + 14);
+        };
+        page.Controls.Add(config, 0, 0);
+
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, AutoScroll = true, BackColor = AppTheme.Background, Padding = new Padding(0, 3, 0, 0) };
+        actions.Controls.Add(MakeButton("مشاهده تصویر رسید بانکی", false, 175, async (_, _) => await OpenSelectedTelegramReceiptAsync()));
+        actions.Controls.Add(MakeButton("تأیید پرداخت و افزودن به صف", true, 215, async (_, _) => await ReviewSelectedTelegramPaymentAsync("approved")));
+        actions.Controls.Add(MakeButton("رد رسید و ارسال دلیل", false, 175, async (_, _) => await ReviewSelectedTelegramPaymentAsync("rejected")));
+        actions.Controls.Add(MakeButton("ورود پرونده تأییدشده به صف", false, 190, (_, _) => ImportSelectedApprovedTelegramCase()));
+        actions.Controls.Add(MakeButton("ارسال مجدد PDF نوبت", false, 160, async (_, _) => await ResendSelectedTelegramAppointmentPdfAsync()));
+        page.Controls.Add(actions, 0, 1);
+
+        StyleGrid(telegramRequestsGrid);
+        telegramRequestsGrid.Columns.Clear();
+        AddGridColumn(telegramRequestsGrid, "CaseCode", "کد پرونده", 16);
+        AddGridColumn(telegramRequestsGrid, "FullName", "نام متقاضی", 22);
+        AddGridColumn(telegramRequestsGrid, "Phone", "شماره تماس", 15);
+        AddGridColumn(telegramRequestsGrid, "TelegramId", "شناسه تلگرام", 14);
+        AddGridColumn(telegramRequestsGrid, "Payment", "وضعیت پرداخت", 15);
+        AddGridColumn(telegramRequestsGrid, "Status", "وضعیت پرونده", 16);
+        AddGridColumn(telegramRequestsGrid, "CreatedAt", "تاریخ ثبت", 18);
+        page.Controls.Add(telegramRequestsGrid, 0, 2);
+
+        if (!string.IsNullOrWhiteSpace(GetTelegramApiToken()))
+            _ = ReloadTelegramRequestsAsync(showErrors: false);
+        else
+            telegramApiStatusLabel.Text = "ابتدا توکن اتصال را ذخیره کنید.";
+        return page;
+    }
+
+    private string GetTelegramApiToken()
+    {
+        if (string.IsNullOrWhiteSpace(appSettings.TelegramApiTokenProtected)) return "";
+        try
+        {
+            byte[] encrypted = Convert.FromBase64String(appSettings.TelegramApiTokenProtected);
+            byte[] plain = ProtectedData.Unprotect(encrypted, null, DataProtectionScope.CurrentUser);
+            return Encoding.UTF8.GetString(plain);
+        }
+        catch (Exception ex) when (ex is CryptographicException or FormatException or IOException)
+        {
+            LocalData.Log("ربات تلگرام", "بازیابی توکن اتصال ناموفق بود: " + ex.Message);
+            return "";
+        }
+    }
+
+    private bool TryGetTelegramConnection(out string token)
+    {
+        token = GetTelegramApiToken();
+        string url = appSettings.TelegramApiBaseUrl.Trim().TrimEnd('/');
+        return token.Length >= 40 && Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) && uri.Scheme == Uri.UriSchemeHttps;
+    }
+
+    private void SaveTelegramConnection()
+    {
+        string url = telegramApiUrlBox.Text.Trim().TrimEnd('/');
+        string token = telegramApiTokenBox.Text.Trim();
+        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) || uri.Scheme != Uri.UriSchemeHttps)
+        {
+            MessageBox.Show("نشانی Worker باید یک URL معتبر HTTPS باشد.", "تنظیم اتصال", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        if (!string.IsNullOrWhiteSpace(token))
+        {
+            if (token.Length < 40 || token.Any(ch => !(char.IsAsciiLetterOrDigit(ch) || ch is '.' or '_' or '-' or '~')))
+            {
+                MessageBox.Show("توکن باید حداقل ۴۰ نویسه و فقط شامل حروف انگلیسی، عدد، نقطه، زیرخط، خط تیره یا ~ باشد.", "توکن نامعتبر", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            appSettings.TelegramApiTokenProtected = Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(token), null, DataProtectionScope.CurrentUser));
+        }
+        else if (string.IsNullOrWhiteSpace(GetTelegramApiToken()))
+        {
+            MessageBox.Show("توکن اتصال را وارد کنید.", "توکن لازم است", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        appSettings.TelegramApiBaseUrl = url;
+        try
+        {
+            AppSettingsStore.Save(appSettings);
+            telegramApiUrlBox.Text = url;
+            telegramApiTokenBox.Clear();
+            telegramApiStatusLabel.Text = "تنظیمات اتصال ذخیره شد؛ در حال دریافت درخواست‌ها...";
+            _ = ReloadTelegramRequestsAsync();
+        }
+        catch (Exception ex)
+        {
+            LocalData.Log("ربات تلگرام", "ذخیره تنظیمات اتصال ناموفق بود: " + ex.Message);
+            MessageBox.Show("ذخیره تنظیمات اتصال ناموفق بود:\n" + ex.Message, "خطا", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private async Task ReloadTelegramRequestsAsync(bool showErrors = true)
+    {
+        if (telegramRequestBusy) return;
+        if (!TryGetTelegramConnection(out string token))
+        {
+            telegramApiStatusLabel.Text = "اتصال تنظیم نشده است.";
+            return;
+        }
+        telegramRequestBusy = true;
+        telegramApiStatusLabel.Text = "در حال دریافت درخواست‌ها...";
+        try
+        {
+            telegramRequests = await TelegramDesktopApi.GetRequestsAsync(appSettings.TelegramApiBaseUrl, token);
+            var rows = telegramRequests.Select(r => new TelegramRequestGridRow
+            {
+                CaseCode = r.CaseCode,
+                FullName = r.Get("full_name"),
+                Phone = r.Get("phone"),
+                TelegramId = r.TelegramId,
+                Payment = r.PaymentStatus == "submitted" ? "رسید در انتظار بررسی" : r.PaymentStatus == "approved" ? "پرداخت تأیید شد" : r.PaymentStatus,
+                Status = r.Status == "payment_review" ? "در انتظار بررسی رسید" : r.Status == "queue" ? "در صف نوبت‌دهی" : r.Status,
+                CreatedAt = r.CreatedAt
+            }).ToList();
+            telegramRequestsGrid.DataSource = new BindingList<TelegramRequestGridRow>(rows);
+            telegramApiStatusLabel.Text = "اتصال برقرار است؛ " + rows.Count + " پرونده دریافت شد.";
+        }
+        catch (Exception ex)
+        {
+            telegramApiStatusLabel.Text = "خطا در دریافت درخواست‌ها";
+            LocalData.Log("ربات تلگرام", "دریافت فهرست درخواست‌ها ناموفق بود: " + ex.Message);
+            if (showErrors) MessageBox.Show(ex.Message, "ارتباط با ربات", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally { telegramRequestBusy = false; }
+    }
+
+    private TelegramDesktopRequest? GetSelectedTelegramRequest()
+    {
+        string code = telegramRequestsGrid.CurrentRow?.Cells["CaseCode"]?.Value?.ToString() ?? "";
+        return telegramRequests.FirstOrDefault(x => x.CaseCode.Equals(code, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private async Task OpenSelectedTelegramReceiptAsync()
+    {
+        TelegramDesktopRequest? request = GetSelectedTelegramRequest();
+        if (request == null) { MessageBox.Show("ابتدا یک درخواست را انتخاب کنید."); return; }
+        if (!request.HasPaymentReceipt) { MessageBox.Show("برای این درخواست رسید بانکی ثبت نشده است."); return; }
+        if (!TryGetTelegramConnection(out string token)) { MessageBox.Show("اتصال امن ربات را در همین صفحه تنظیم کنید."); return; }
+        try
+        {
+            var receipt = await TelegramDesktopApi.GetPaymentReceiptAsync(appSettings.TelegramApiBaseUrl, token, request.CaseCode);
+            if (receipt.ContentType is "image/jpeg" or "image/png")
+            {
+                using var stream = new MemoryStream(receipt.Bytes);
+                using Image source = Image.FromStream(stream);
+                var preview = new Form { Text = "رسید بانکی " + request.CaseCode, Width = 900, Height = 700, StartPosition = FormStartPosition.CenterParent, RightToLeft = RightToLeft.No };
+                var picture = new PictureBox { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom, Image = new Bitmap(source) };
+                preview.Controls.Add(picture);
+                preview.FormClosed += (_, _) => picture.Image?.Dispose();
+                preview.ShowDialog(this);
+            }
+            else if (receipt.ContentType == "application/pdf")
+            {
+                string temporary = Path.Combine(Path.GetTempPath(), "YarBotNobat-" + request.CaseCode + "-" + Guid.NewGuid().ToString("N") + ".pdf");
+                await File.WriteAllBytesAsync(temporary, receipt.Bytes);
+                temporaryReceiptFiles.Add(temporary);
+                Process.Start(new ProcessStartInfo(temporary) { UseShellExecute = true });
+                telegramApiStatusLabel.Text = "فایل PDF رسید در نمایشگر ویندوز باز شد.";
+            }
+            else
+                MessageBox.Show("نوع فایل رسید پشتیبانی نمی‌شود: " + receipt.ContentType);
+        }
+        catch (Exception ex)
+        {
+            LocalData.Log("ربات تلگرام", "نمایش رسید بانکی ناموفق بود: " + ex.Message);
+            MessageBox.Show("دریافت یا نمایش رسید ناموفق بود:\n" + ex.Message, "رسید بانکی", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private async Task ReviewSelectedTelegramPaymentAsync(string decision)
+    {
+        TelegramDesktopRequest? request = GetSelectedTelegramRequest();
+        if (request == null) { MessageBox.Show("ابتدا یک درخواست را انتخاب کنید."); return; }
+        if (request.PaymentStatus != "submitted") { MessageBox.Show("این پرونده رسیدی در انتظار بررسی ندارد."); return; }
+        if (!TryGetTelegramConnection(out string token)) { MessageBox.Show("اتصال امن ربات را در همین صفحه تنظیم کنید."); return; }
+
+        string note = "";
+        if (decision == "approved")
+        {
+            if (MessageBox.Show("رسید بانکی پرونده " + request.CaseCode + " تأیید شود و پرونده وارد صف نوبت‌دهی شود؟",
+                "تأیید پرداخت", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+        }
+        else
+        {
+            string? reason = PromptForTelegramRejectionReason();
+            if (reason == null) return;
+            note = reason;
+        }
+
+        try
+        {
+            bool rejectedReceiptReturned = await TelegramDesktopApi.ReviewPaymentAsync(appSettings.TelegramApiBaseUrl, token, request.CaseCode, decision, note);
+            if (decision == "approved")
+            {
+                ImportTelegramRequestToQueue(request);
+                telegramApiStatusLabel.Text = "رسید تأیید شد؛ پرونده به صف نوبت‌دهی منتقل شد.";
+            }
+            else
+            {
+                telegramApiStatusLabel.Text = rejectedReceiptReturned
+                    ? "رسید رد شد؛ دلیل و تصویر رسید به کاربر ارسال شد."
+                    : "دلیل رد ثبت شد؛ ارسال فایل رسید ناموفق بود و باید پیگیری شود.";
+            }
+            await ReloadTelegramRequestsAsync();
+        }
+        catch (Exception ex)
+        {
+            LocalData.Log("ربات تلگرام", "ثبت تصمیم رسید ناموفق بود: " + ex.Message);
+            MessageBox.Show("ثبت نتیجه رسید ناموفق بود:\n" + ex.Message, "بررسی پرداخت", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private async Task ResendSelectedTelegramAppointmentPdfAsync()
+    {
+        TelegramDesktopRequest? request = GetSelectedTelegramRequest();
+        if (request == null) { MessageBox.Show("ابتدا پرونده تلگرامی را انتخاب کنید."); return; }
+        if (!TryGetTelegramConnection(out string token)) { MessageBox.Show("اتصال امن ربات را در همین صفحه تنظیم کنید."); return; }
+        ApplicantProfile? profile = LocalData.LoadProfiles().FirstOrDefault(p =>
+            p.TelegramCaseCode.Equals(request.CaseCode, StringComparison.OrdinalIgnoreCase));
+        string? pdfPath = string.IsNullOrWhiteSpace(profile?.ReceiptFolder) ? null : Path.Combine(profile.ReceiptFolder, "receipt.pdf");
+        if (string.IsNullOrWhiteSpace(pdfPath) || !File.Exists(pdfPath))
+        {
+            MessageBox.Show("برای این پرونده PDF رسید نوبت در بایگانی محلی پیدا نشد.");
+            return;
+        }
+        try
+        {
+            await TelegramDesktopApi.SendAppointmentPdfAsync(appSettings.TelegramApiBaseUrl, token, request.CaseCode, pdfPath);
+            profile!.LastError = "";
+            profile.LastResult = "PDF رسید نوبت به ربات ارسال شد.";
+            SaveProfileObject(profile);
+            telegramApiStatusLabel.Text = "ارسال PDF نوبت با موفقیت تأیید شد.";
+            await ReloadTelegramRequestsAsync();
+        }
+        catch (Exception ex)
+        {
+            profile!.LastError = "ارسال مجدد PDF نوبت ناموفق بود: " + ex.Message;
+            SaveProfileObject(profile);
+            LocalData.Log("ربات تلگرام", profile.LastError);
+            MessageBox.Show(profile.LastError, "ارسال رسید نوبت", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void ImportSelectedApprovedTelegramCase()
+    {
+        TelegramDesktopRequest? request = GetSelectedTelegramRequest();
+        if (request == null) { MessageBox.Show("ابتدا یک درخواست را انتخاب کنید."); return; }
+        if (request.PaymentStatus != "approved" || request.Status != "queue")
+        {
+            MessageBox.Show("فقط پرونده دارای پرداخت تأییدشده و وضعیت «در صف نوبت‌دهی» قابل ورود است.");
+            return;
+        }
+        if (ImportTelegramRequestToQueue(request))
+            MessageBox.Show("پرونده با کد " + request.CaseCode + " به صف برنامه افزوده شد.");
+        ReloadProfiles(); ReloadQueue(); RefreshDashboardIfVisible();
+    }
+
+    private bool ImportTelegramRequestToQueue(TelegramDesktopRequest request)
+    {
+        List<ApplicantProfile> profiles = LocalData.LoadProfiles();
+        ApplicantProfile? existing = profiles.FirstOrDefault(p => p.TelegramCaseCode.Equals(request.CaseCode, StringComparison.OrdinalIgnoreCase));
+        if (existing != null)
+        {
+            LocalData.Log("ربات تلگرام", "پرونده " + request.CaseCode + " قبلاً به برنامه وارد شده است.");
+            return false;
+        }
+
+        string fullName = request.Get("full_name").Trim();
+        string[] nameParts = fullName.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var profile = new ApplicantProfile
+        {
+            TelegramCaseCode = request.CaseCode,
+            Status = "در صف",
+            CreatedAt = DateTime.Now.ToString("O"),
+            Note = "منبع: ربات کمک‌یار مهاجر | کد پرونده: " + request.CaseCode +
+                   " | شناسه تلگرام: " + request.TelegramId +
+                   " | محل تولد: " + request.Get("birth_place") +
+                   " | نوع مدرک: " + request.Get("document_type") +
+                   " | کد پستی: " + request.Get("postal_code"),
+            LastResult = "پرداخت بانکی تأیید شد. پیش از ارسال فرم، اطلاعات و محل ثبت‌نام را کنترل و تکمیل کنید."
+        };
+        void Set(string key, string value)
+        {
+            if (!string.IsNullOrWhiteSpace(value)) profile.Values[key] = value.Trim();
+        }
+
+        Set("name", nameParts.FirstOrDefault() ?? "");
+        Set("surname", nameParts.Length > 1 ? string.Join(" ", nameParts.Skip(1)) : "");
+        Set("fathers_name", request.Get("father_name"));
+        Set("grandfathers_name", request.Get("grandfather_name"));
+        Set("mothers_name", request.Get("mother_name"));
+        Set("date_of_birth", request.Get("birth_date").Replace('-', '/'));
+        Set("province", request.Get("province"));
+        Set("city", request.Get("district"));
+        Set("mother_tongue", request.Get("mother_tongue"));
+        Set("thumbprint", request.Get("ethnicity"));
+        Set("phone_number", request.Get("phone"));
+        Set("email_address", request.Get("email"));
+        Set("post_address", request.Get("address"));
+        Set("foreign_document_number", request.Get("document_number"));
+
+        string marital = request.Get("marital_status");
+        if (marital.Contains("متأهل", StringComparison.Ordinal) || marital.Contains("متاهل", StringComparison.Ordinal))
+            Set("marital_status", "Married");
+        else if (marital.Contains("مجرد", StringComparison.Ordinal))
+            Set("marital_status", "Unmarried");
+
+        profiles.Add(profile);
+        LocalData.SaveProfiles(profiles);
+        LocalData.Log("ربات تلگرام", "پرونده تأییدشده " + request.CaseCode + " به صف محلی وارد شد.");
+        ReloadProfiles(); ReloadQueue(); RefreshDashboardIfVisible();
+        return true;
+    }
+
+    private string? PromptForTelegramRejectionReason()
+    {
+        using var form = new Form { Text = "دلیل رد رسید بانکی", Width = 520, Height = 275, StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, RightToLeft = RightToLeft.Yes };
+        var label = new Label { Text = "دلیل رد را بنویسید؛ این متن همراه تصویر رسید برای کاربر ارسال می‌شود.", Dock = DockStyle.Top, Height = 48, TextAlign = ContentAlignment.MiddleRight, Font = AppTheme.Body };
+        var input = new TextBox { Multiline = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, Font = AppTheme.Body, MaxLength = 1000 };
+        var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48, FlowDirection = FlowDirection.LeftToRight, Padding = new Padding(6) };
+        var accept = new Button { Text = "ثبت رد رسید", DialogResult = DialogResult.OK, Width = 110, Height = 32 };
+        var cancel = new Button { Text = "انصراف", DialogResult = DialogResult.Cancel, Width = 90, Height = 32 };
+        buttons.Controls.Add(accept); buttons.Controls.Add(cancel);
+        form.Controls.Add(input); form.Controls.Add(buttons); form.Controls.Add(label);
+        form.AcceptButton = accept; form.CancelButton = cancel;
+        if (form.ShowDialog(this) != DialogResult.OK) return null;
+        string reason = input.Text.Trim();
+        if (reason.Length == 0) { MessageBox.Show("برای رد رسید باید دلیل وارد شود."); return null; }
+        return reason;
     }
 
     private Control BuildBrowserPage()
@@ -2769,12 +3160,19 @@ internal sealed class MainForm : Form
 
             ApplicantProfile? next = activeWaitingCapacity ?? profiles
                 .Where(p => p.Status is "در صف" or "در انتظار")
+                .Where(IsReadyForAutomatedQueue)
                 .OrderBy(p => p.CreatedAt)
                 .FirstOrDefault();
 
             if (next == null)
             {
-                queueRuntimeLabel.Text = "● صف خودکار فعال است؛ پرونده آماده‌ای وجود ندارد";
+                int awaitingTelegramDetails = profiles.Count(p =>
+                    !string.IsNullOrWhiteSpace(p.TelegramCaseCode) &&
+                    p.Status is "در صف" or "در انتظار" &&
+                    !IsReadyForAutomatedQueue(p));
+                queueRuntimeLabel.Text = awaitingTelegramDetails > 0
+                    ? "● " + awaitingTelegramDetails + " پرونده تلگرامی در صف است؛ اطلاعات اجباری فرم باید توسط اپراتور تکمیل شود."
+                    : "● صف خودکار فعال است؛ پرونده آماده‌ای وجود ندارد";
                 return;
             }
 
@@ -3072,6 +3470,13 @@ internal sealed class MainForm : Form
             && uri.AbsolutePath.TrimEnd('/').Equals("/appointment_form", StringComparison.OrdinalIgnoreCase);
     }
 
+    private static bool IsReadyForAutomatedQueue(ApplicantProfile profile)
+    {
+        if (string.IsNullOrWhiteSpace(profile.TelegramCaseCode)) return true;
+        return FormSchema.Fields.Where(field => field.Required)
+            .All(field => !string.IsNullOrWhiteSpace(profile.Get(field.Name)));
+    }
+
     private async Task ProcessNextQueuedAsync()
     {
         if (queueProcessingBusy) return;
@@ -3087,8 +3492,13 @@ internal sealed class MainForm : Form
             return;
         }
         ApplicantProfile? next = LocalData.LoadProfiles().Where(p => p.Status is "در صف" or "در انتظار")
+            .Where(IsReadyForAutomatedQueue)
             .OrderBy(p => p.CreatedAt).FirstOrDefault();
-        if (next == null) { MessageBox.Show("پرونده آماده‌ای در صف وجود ندارد."); return; }
+        if (next == null)
+        {
+            MessageBox.Show("پرونده آماده‌ای در صف وجود ندارد. پرونده‌های دریافتی از تلگرام تا زمان تکمیل تمام فیلدهای اجباری فرم در صف می‌مانند و ارسال خودکار نمی‌شوند.");
+            return;
+        }
         queueProcessingBusy = true;
         try
         {
@@ -3677,6 +4087,26 @@ internal sealed class MainForm : Form
                     active.ReceiptFolder = folder;
                     active.LastError = "";
                     active.LastResult = "ثبت موفق؛ رسید در پوشه بایگانی ذخیره شد.";
+                    if (pdfSaved && !string.IsNullOrWhiteSpace(active.TelegramCaseCode))
+                    {
+                        try
+                        {
+                            string telegramToken = GetTelegramApiToken();
+                            if (telegramToken.Length < 40)
+                                throw new InvalidOperationException("توکن اتصال ربات در تنظیمات برنامه ذخیره نشده است.");
+                            await TelegramDesktopApi.SendAppointmentPdfAsync(
+                                appSettings.TelegramApiBaseUrl, telegramToken, active.TelegramCaseCode,
+                                Path.Combine(folder, "receipt.pdf"));
+                            active.LastResult = "نوبت دریافت شد؛ فایل PDF رسید نوبت به کاربر تلگرام ارسال شد.";
+                            LocalData.Log("ربات تلگرام", "PDF نوبت پرونده " + active.TelegramCaseCode + " به تلگرام ارسال شد.");
+                        }
+                        catch (Exception sendError)
+                        {
+                            active.LastError = "ارسال PDF نوبت به تلگرام ناموفق بود: " + sendError.Message;
+                            LocalData.Log("خطای ربات تلگرام", active.LastError);
+                            ShowBalloon("ارسال PDF نوبت ناموفق بود", "اتصال Worker و توکن را در بخش ربات تلگرام بررسی کنید.");
+                        }
+                    }
                     SaveProfileObject(active);
                 }
                 SetActiveApplicant(null);
@@ -3864,7 +4294,11 @@ internal sealed class MainForm : Form
     {
         if (disposing)
         {
-            routeTimer.Dispose(); clockTimer.Dispose(); queueTimer.Dispose(); SetThreadExecutionState(EsContinuous);
+            routeTimer.Dispose(); clockTimer.Dispose(); queueTimer.Dispose(); telegramRefreshTimer.Stop(); telegramRefreshTimer.Dispose(); SetThreadExecutionState(EsContinuous);
+            foreach (string temporary in temporaryReceiptFiles)
+            {
+                try { if (File.Exists(temporary)) File.Delete(temporary); } catch { }
+            }
             tray.Visible = false; tray.Dispose(); browser.Dispose();
         }
         base.Dispose(disposing);
@@ -3881,6 +4315,16 @@ internal sealed class MainForm : Form
         public string Status { get; set; } = "";
         public string Error { get; set; } = "";
         public string Note { get; set; } = "";
+    }
+    private sealed class TelegramRequestGridRow
+    {
+        public string CaseCode { get; set; } = "";
+        public string FullName { get; set; } = "";
+        public string Phone { get; set; } = "";
+        public string TelegramId { get; set; } = "";
+        public string Payment { get; set; } = "";
+        public string Status { get; set; } = "";
+        public string CreatedAt { get; set; } = "";
     }
     private sealed class ReceiptGridRow { public string Folder { get; set; } = ""; public string Saved { get; set; } = ""; public string Files { get; set; } = ""; }
     private sealed class LogGridRow { public string Time { get; set; } = ""; public string Category { get; set; } = ""; public string Message { get; set; } = ""; }
