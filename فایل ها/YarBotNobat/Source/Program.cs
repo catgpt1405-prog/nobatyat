@@ -3160,12 +3160,19 @@ internal sealed class MainForm : Form
 
             ApplicantProfile? next = activeWaitingCapacity ?? profiles
                 .Where(p => p.Status is "در صف" or "در انتظار")
+                .Where(IsReadyForAutomatedQueue)
                 .OrderBy(p => p.CreatedAt)
                 .FirstOrDefault();
 
             if (next == null)
             {
-                queueRuntimeLabel.Text = "● صف خودکار فعال است؛ پرونده آماده‌ای وجود ندارد";
+                int awaitingTelegramDetails = profiles.Count(p =>
+                    !string.IsNullOrWhiteSpace(p.TelegramCaseCode) &&
+                    p.Status is "در صف" or "در انتظار" &&
+                    !IsReadyForAutomatedQueue(p));
+                queueRuntimeLabel.Text = awaitingTelegramDetails > 0
+                    ? "● " + awaitingTelegramDetails + " پرونده تلگرامی در صف است؛ اطلاعات اجباری فرم باید توسط اپراتور تکمیل شود."
+                    : "● صف خودکار فعال است؛ پرونده آماده‌ای وجود ندارد";
                 return;
             }
 
@@ -3463,6 +3470,13 @@ internal sealed class MainForm : Form
             && uri.AbsolutePath.TrimEnd('/').Equals("/appointment_form", StringComparison.OrdinalIgnoreCase);
     }
 
+    private static bool IsReadyForAutomatedQueue(ApplicantProfile profile)
+    {
+        if (string.IsNullOrWhiteSpace(profile.TelegramCaseCode)) return true;
+        return FormSchema.Fields.Where(field => field.Required)
+            .All(field => !string.IsNullOrWhiteSpace(profile.Get(field.Name)));
+    }
+
     private async Task ProcessNextQueuedAsync()
     {
         if (queueProcessingBusy) return;
@@ -3478,8 +3492,13 @@ internal sealed class MainForm : Form
             return;
         }
         ApplicantProfile? next = LocalData.LoadProfiles().Where(p => p.Status is "در صف" or "در انتظار")
+            .Where(IsReadyForAutomatedQueue)
             .OrderBy(p => p.CreatedAt).FirstOrDefault();
-        if (next == null) { MessageBox.Show("پرونده آماده‌ای در صف وجود ندارد."); return; }
+        if (next == null)
+        {
+            MessageBox.Show("پرونده آماده‌ای در صف وجود ندارد. پرونده‌های دریافتی از تلگرام تا زمان تکمیل تمام فیلدهای اجباری فرم در صف می‌مانند و ارسال خودکار نمی‌شوند.");
+            return;
+        }
         queueProcessingBusy = true;
         try
         {
