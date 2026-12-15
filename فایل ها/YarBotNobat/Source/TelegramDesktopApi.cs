@@ -98,12 +98,15 @@ internal static class TelegramDesktopApi
         return (bytes, contentType);
     }
 
-    public static async Task ReviewPaymentAsync(string baseUrl, string token, string caseCode, string decision, string note, CancellationToken cancellationToken = default)
+    public static async Task<bool> ReviewPaymentAsync(string baseUrl, string token, string caseCode, string decision, string note, CancellationToken cancellationToken = default)
     {
         using HttpRequestMessage request = CreateRequest(HttpMethod.Post, baseUrl, token, "/api/desktop/cases/" + Uri.EscapeDataString(caseCode) + "/payment-review");
         request.Content = JsonContent.Create(new { decision, note }, options: JsonOptions);
         using HttpResponseMessage response = await Client.SendAsync(request, cancellationToken);
         await EnsureSuccessAsync(response, cancellationToken);
+        await using Stream stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using JsonDocument document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+        return document.RootElement.TryGetProperty("receipt_returned", out JsonElement sent) && sent.ValueKind == JsonValueKind.True;
     }
 
     public static async Task SendAppointmentPdfAsync(string baseUrl, string token, string caseCode, string pdfPath, CancellationToken cancellationToken = default)
