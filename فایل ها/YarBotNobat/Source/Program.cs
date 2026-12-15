@@ -1996,7 +1996,7 @@ internal sealed class MainForm : Form
         page.RowStyles.Add(new RowStyle(SizeType.Absolute, 54));
         page.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-        var config = Card("اتصال امن به کمک‌یار مهاجر", "توکن فقط روی همین حساب ویندوز و به‌صورت DPAPI محافظت‌شده ذخیره می‌شود.");
+        var config = Card("اتصال امن به کمک‌یار مهاجر", "در تلگرام /desktoplink را بزنید؛ کد یک‌بارمصرف را اینجا وارد کنید. کلید دستگاه فقط روی همین حساب ویندوز با DPAPI محافظت می‌شود.");
         config.Dock = DockStyle.Fill;
         var urlLabel = new Label { Text = "نشانی Worker:", AutoSize = true, Font = AppTheme.Body, ForeColor = AppTheme.Text, Location = new Point(18, 77) };
         telegramApiUrlBox.Text = appSettings.TelegramApiBaseUrl;
@@ -2004,13 +2004,13 @@ internal sealed class MainForm : Form
         telegramApiUrlBox.Location = new Point(125, 72);
         telegramApiUrlBox.Height = 30;
         telegramApiUrlBox.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-        var tokenLabel = new Label { Text = "توکن اتصال:", AutoSize = true, Font = AppTheme.Body, ForeColor = AppTheme.Text, Location = new Point(18, 116) };
+        var tokenLabel = new Label { Text = "کد یک‌بارمصرف:", AutoSize = true, Font = AppTheme.Body, ForeColor = AppTheme.Text, Location = new Point(18, 116) };
         telegramApiTokenBox.Text = "";
-        telegramApiTokenBox.PlaceholderText = "برای تغییر توکن وارد کنید؛ خالی = حفظ توکن قبلی";
+        telegramApiTokenBox.PlaceholderText = "کد ۱۰ دقیقه‌ای دریافتی از ربات تلگرام";
         telegramApiTokenBox.Location = new Point(125, 111);
         telegramApiTokenBox.Height = 30;
         telegramApiTokenBox.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-        var save = MakeButton("ذخیره اتصال", true, 125, (_, _) => SaveTelegramConnection());
+        var save = MakeButton("اتصال امن با کد", true, 145, async (_, _) => await PairTelegramConnectionAsync());
         save.Location = new Point(560, 69);
         save.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         var refresh = MakeButton("دریافت درخواست‌ها", false, 150, async (_, _) => await ReloadTelegramRequestsAsync());
@@ -2052,7 +2052,7 @@ internal sealed class MainForm : Form
         if (!string.IsNullOrWhiteSpace(GetTelegramApiToken()))
             _ = ReloadTelegramRequestsAsync(showErrors: false);
         else
-            telegramApiStatusLabel.Text = "ابتدا توکن اتصال را ذخیره کنید.";
+            telegramApiStatusLabel.Text = "ابتدا در تلگرام، از حساب مدیر اصلی دستور /desktoplink را بگیرید.";
         return page;
     }
 
@@ -2079,43 +2079,49 @@ internal sealed class MainForm : Form
         return token.Length >= 40 && Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) && uri.Scheme == Uri.UriSchemeHttps;
     }
 
-    private void SaveTelegramConnection()
+    private async Task PairTelegramConnectionAsync()
     {
         string url = telegramApiUrlBox.Text.Trim().TrimEnd('/');
-        string token = telegramApiTokenBox.Text.Trim();
+        string pairingCode = telegramApiTokenBox.Text.Trim();
         if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) || uri.Scheme != Uri.UriSchemeHttps)
         {
             MessageBox.Show("نشانی Worker باید یک URL معتبر HTTPS باشد.", "تنظیم اتصال", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
-        if (!string.IsNullOrWhiteSpace(token))
+
+        if (string.IsNullOrWhiteSpace(pairingCode))
         {
-            if (token.Length < 40 || token.Any(ch => !(char.IsAsciiLetterOrDigit(ch) || ch is '.' or '_' or '-' or '~')))
+            if (!string.IsNullOrWhiteSpace(GetTelegramApiToken()))
             {
-                MessageBox.Show("توکن باید حداقل ۴۰ نویسه و فقط شامل حروف انگلیسی، عدد، نقطه، زیرخط، خط تیره یا ~ باشد.", "توکن نامعتبر", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                appSettings.TelegramApiBaseUrl = url;
+                AppSettingsStore.Save(appSettings);
+                telegramApiStatusLabel.Text = "تنظیمات نشانی ذخیره شد؛ در حال بررسی اتصال فعلی...";
+                await ReloadTelegramRequestsAsync();
                 return;
             }
-            appSettings.TelegramApiTokenProtected = Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(token), null, DataProtectionScope.CurrentUser));
-        }
-        else if (string.IsNullOrWhiteSpace(GetTelegramApiToken()))
-        {
-            MessageBox.Show("توکن اتصال را وارد کنید.", "توکن لازم است", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show("در گفتگوی خصوصی ربات و با حساب مدیر اصلی دستور /desktoplink را ارسال کنید و کد ۱۰ دقیقه‌ای را اینجا وارد کنید.",
+                "کد جفت‌سازی لازم است", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
 
-        appSettings.TelegramApiBaseUrl = url;
         try
         {
+            telegramApiStatusLabel.Text = "در حال جفت‌سازی امن با ربات...";
+            string deviceToken = await TelegramDesktopApi.PairAsync(url, pairingCode, "YarBotNobat");
+            appSettings.TelegramApiBaseUrl = url;
+            appSettings.TelegramApiTokenProtected = Convert.ToBase64String(
+                ProtectedData.Protect(Encoding.UTF8.GetBytes(deviceToken), null, DataProtectionScope.CurrentUser));
             AppSettingsStore.Save(appSettings);
             telegramApiUrlBox.Text = url;
             telegramApiTokenBox.Clear();
-            telegramApiStatusLabel.Text = "تنظیمات اتصال ذخیره شد؛ در حال دریافت درخواست‌ها...";
-            _ = ReloadTelegramRequestsAsync();
+            telegramApiStatusLabel.Text = "جفت‌سازی امن انجام شد؛ در حال دریافت درخواست‌ها...";
+            await ReloadTelegramRequestsAsync();
         }
         catch (Exception ex)
         {
-            LocalData.Log("ربات تلگرام", "ذخیره تنظیمات اتصال ناموفق بود: " + ex.Message);
-            MessageBox.Show("ذخیره تنظیمات اتصال ناموفق بود:\n" + ex.Message, "خطا", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            telegramApiStatusLabel.Text = "جفت‌سازی انجام نشد.";
+            LocalData.Log("ربات تلگرام", "جفت‌سازی امن برنامه با ربات ناموفق بود: " + ex.Message);
+            MessageBox.Show(ex.Message, "اتصال امن به ربات", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
