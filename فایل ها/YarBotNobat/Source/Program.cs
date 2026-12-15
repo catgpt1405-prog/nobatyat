@@ -3313,6 +3313,31 @@ internal sealed class MainForm : Form
             return;
         }
 
+        // The 13-second deadline starts at the official Submit click (including
+        // time spent waiting for a human CAPTCHA). A timeout is not proof of failure:
+        // rotate the visible session for operator review, but never submit again.
+        if (submissionFlowOpenedUtc != DateTime.MinValue
+            && DateTime.UtcNow - submissionFlowOpenedUtc >= TimeSpan.FromSeconds(13))
+        {
+            captchaAlarmTimer.Stop();
+            captchaTimeoutNotified = false;
+            profile.Status = "نیازمند بررسی";
+            profile.LastError = "پس از ۱۳ ثانیه از کلیک Submit، رسید رسمی دریافت نشد؛ نتیجه درخواست قبلی نامشخص است.";
+            profile.LastResult = "برای جلوگیری از ثبت تکراری، ارسال خودکار مجدد انجام نشد. نشست مرورگر بعدی برای بررسی دستی آماده شد.";
+            SaveProfileObject(profile);
+            LocalData.Log("انتقال نشست پس از ۱۳ ثانیه", $"پرونده {profile.Get("name")} پس از مهلت ۱۳ ثانیه‌ای به بررسی دستی منتقل شد؛ درخواست قبلی دوباره ارسال نشد.");
+            SetActiveApplicant(null);
+            submissionFlowOpenedUtc = DateTime.MinValue;
+            submissionResultWaitStartedUtc = DateTime.MinValue;
+            int nextSession = Math.Min(activeBrowserIndex + 1, browserTabs.Length - 1);
+            if (nextSession != activeBrowserIndex) SelectBrowserSession(nextSession);
+            if (browser.CoreWebView2 != null) browser.CoreWebView2.Navigate(OfficialUrl);
+            browserStatus.Text = "۱۳ ثانیه گذشت؛ نشست بعدی آماده بررسی دستی است. ارسال مجدد خودکار مسدود شد.";
+            queueRuntimeLabel.Text = "● نتیجه مبهم؛ پرونده برای جلوگیری از ثبت تکراری به بررسی دستی منتقل شد";
+            ReloadQueue(); ReloadProfiles();
+            return;
+        }
+
         // Do not interpret the CAPTCHA dialog itself as a failed submission.
         // The operator must complete the challenge; the portal performs the actual POST.
         const string captchaStateScript = """
@@ -4241,6 +4266,9 @@ internal sealed class MainForm : Form
 
     private void OnNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
     {
+        // Each WebView2 has an independent session. Ignore background-session events;
+        // shared queue/receipt state belongs only to the selected session.
+        if (sender is not WebView2 source || !ReferenceEquals(source, browser)) return;
         if (IsReceiptUrl(e.Uri))
         {
             receiptSavedForCurrentPage = false;
@@ -4253,6 +4281,8 @@ internal sealed class MainForm : Form
 
     private async void OnNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
     {
+        // Do not let an inactive session mutate the active applicant or receipt state.
+        if (sender is not WebView2 source || !ReferenceEquals(source, browser)) return;
         UpdateBrowserAddress();
         if (!e.IsSuccess)
         {
