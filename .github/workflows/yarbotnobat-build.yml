@@ -30,3 +30,12 @@ jobs:
         run: dotnet restore "فایل ها/YarBotNobat/Source/YarBotNobat.csproj"
       - name: Build YarBotNobat
         run: dotnet build "فایل ها/YarBotNobat/Source/YarBotNobat.csproj" -c Release --no-restore
+      - name: Publish self-contained Windows x64
+        run: dotnet publish "فایل ها/YarBotNobat/Source/YarBotNobat.csproj" -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o publish
+      - name: Upload YarBotNobat package
+        uses: actions/upload-artifact@v4
+        with:
+          name: YarBotNobat-Windows-x64
+          path: publish/
+          if-no-files-found: error
+          retention-days: 14
