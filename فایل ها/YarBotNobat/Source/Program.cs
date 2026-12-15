@@ -2035,6 +2035,7 @@ internal sealed class MainForm : Form
         actions.Controls.Add(MakeButton("تأیید پرداخت و افزودن به صف", true, 215, async (_, _) => await ReviewSelectedTelegramPaymentAsync("approved")));
         actions.Controls.Add(MakeButton("رد رسید و ارسال دلیل", false, 175, async (_, _) => await ReviewSelectedTelegramPaymentAsync("rejected")));
         actions.Controls.Add(MakeButton("ورود پرونده تأییدشده به صف", false, 190, (_, _) => ImportSelectedApprovedTelegramCase()));
+        actions.Controls.Add(MakeButton("ارسال مجدد PDF نوبت", false, 160, async (_, _) => await ResendSelectedTelegramAppointmentPdfAsync()));
         page.Controls.Add(actions, 0, 1);
 
         StyleGrid(telegramRequestsGrid);
@@ -2218,7 +2219,7 @@ internal sealed class MainForm : Form
 
         try
         {
-            await TelegramDesktopApi.ReviewPaymentAsync(appSettings.TelegramApiBaseUrl, token, request.CaseCode, decision, note);
+            bool rejectedReceiptReturned = await TelegramDesktopApi.ReviewPaymentAsync(appSettings.TelegramApiBaseUrl, token, request.CaseCode, decision, note);
             if (decision == "approved")
             {
                 ImportTelegramRequestToQueue(request);
@@ -2226,7 +2227,9 @@ internal sealed class MainForm : Form
             }
             else
             {
-                telegramApiStatusLabel.Text = "رسید رد شد؛ دلیل و فایل رسید به کاربر ارسال شد.";
+                telegramApiStatusLabel.Text = rejectedReceiptReturned
+                    ? "رسید رد شد؛ دلیل و تصویر رسید به کاربر ارسال شد."
+                    : "دلیل رد ثبت شد؛ ارسال فایل رسید ناموفق بود و باید پیگیری شود.";
             }
             await ReloadTelegramRequestsAsync();
         }
@@ -2234,6 +2237,37 @@ internal sealed class MainForm : Form
         {
             LocalData.Log("ربات تلگرام", "ثبت تصمیم رسید ناموفق بود: " + ex.Message);
             MessageBox.Show("ثبت نتیجه رسید ناموفق بود:\n" + ex.Message, "بررسی پرداخت", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private async Task ResendSelectedTelegramAppointmentPdfAsync()
+    {
+        TelegramDesktopRequest? request = GetSelectedTelegramRequest();
+        if (request == null) { MessageBox.Show("ابتدا پرونده تلگرامی را انتخاب کنید."); return; }
+        if (!TryGetTelegramConnection(out string token)) { MessageBox.Show("اتصال امن ربات را در همین صفحه تنظیم کنید."); return; }
+        ApplicantProfile? profile = LocalData.LoadProfiles().FirstOrDefault(p =>
+            p.TelegramCaseCode.Equals(request.CaseCode, StringComparison.OrdinalIgnoreCase));
+        string? pdfPath = string.IsNullOrWhiteSpace(profile?.ReceiptFolder) ? null : Path.Combine(profile.ReceiptFolder, "receipt.pdf");
+        if (string.IsNullOrWhiteSpace(pdfPath) || !File.Exists(pdfPath))
+        {
+            MessageBox.Show("برای این پرونده PDF رسید نوبت در بایگانی محلی پیدا نشد.");
+            return;
+        }
+        try
+        {
+            await TelegramDesktopApi.SendAppointmentPdfAsync(appSettings.TelegramApiBaseUrl, token, request.CaseCode, pdfPath);
+            profile!.LastError = "";
+            profile.LastResult = "PDF رسید نوبت به ربات ارسال شد.";
+            SaveProfileObject(profile);
+            telegramApiStatusLabel.Text = "ارسال PDF نوبت با موفقیت تأیید شد.";
+            await ReloadTelegramRequestsAsync();
+        }
+        catch (Exception ex)
+        {
+            profile!.LastError = "ارسال مجدد PDF نوبت ناموفق بود: " + ex.Message;
+            SaveProfileObject(profile);
+            LocalData.Log("ربات تلگرام", profile.LastError);
+            MessageBox.Show(profile.LastError, "ارسال رسید نوبت", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
