@@ -1498,7 +1498,16 @@ internal sealed class MainForm : Form
     private readonly DataGridView queueGrid = CreateGrid();
     private readonly DataGridView receiptsGrid = CreateGrid();
     private readonly DataGridView logsGrid = CreateGrid();
-    private readonly WebView2 browser = new() { Dock = DockStyle.Fill };
+    private readonly WebView2[] browserTabs =
+    [
+        new WebView2 { Dock = DockStyle.Fill },
+        new WebView2 { Dock = DockStyle.Fill },
+        new WebView2 { Dock = DockStyle.Fill }
+    ];
+    private int activeBrowserIndex;
+    private bool changingBrowserTab;
+    private TabControl? browserViews;
+    private WebView2 browser => browserTabs[activeBrowserIndex];
     private readonly Panel pageHost = new() { Dock = DockStyle.Fill, BackColor = AppTheme.Background };
     private readonly Dictionary<string, Control> pageCache = new(StringComparer.OrdinalIgnoreCase);
     private Label dashboardBrowserStatus = new() { AutoSize = true, Font = new Font("Segoe UI", 10, FontStyle.Bold), ForeColor = AppTheme.Amber };
@@ -1545,7 +1554,7 @@ internal sealed class MainForm : Form
     public MainForm(bool hidden)
     {
         startHidden = hidden;
-        Text = "یار بات نوبت | مدیریت هوشمند پرونده‌ها | نسخه ۲.۴.۸";
+        Text = "یار بات نوبت | مدیریت هوشمند پرونده‌ها | نسخه ۲.۴.۹";
         Width = 1400; Height = 900; MinimumSize = new Size(1040, 690);
         StartPosition = FormStartPosition.CenterScreen;
         RightToLeft = RightToLeft.Yes; RightToLeftLayout = true;
@@ -2011,10 +2020,6 @@ internal sealed class MainForm : Form
         page.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         var toolbar = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = true, BackColor = AppTheme.Background, AutoScroll = true };
         toolbar.Controls.Add(MakeButton("بازکردن فرم رسمی", true, 150, async (_, _) => await NavigateOfficialAsync()));
-        toolbar.Controls.Add(MakeButton("صفحه جاری در Chrome", false, 155, (_, _) =>
-            OpenExternalBrowser("chrome.exe", "Google Chrome", "")));
-        toolbar.Controls.Add(MakeButton("صفحه جاری در Firefox", false, 155, (_, _) =>
-            OpenExternalBrowser("firefox.exe", "Mozilla Firefox", "")));
         toolbar.Controls.Add(MakeButton("تکمیل پرونده انتخاب‌شده", false, 190, async (_, _) => await FillSelectedProfileAsync()));
         toolbar.Controls.Add(MakeButton("بازکردن تأیید امنیتی", true, 170, async (_, _) => await OpenCaptchaForCurrentFormAsync()));
         toolbar.Controls.Add(MakeButton("ذخیره دستی رسید", false, 140, async (_, _) => await SaveCurrentPageManuallyAsync()));
@@ -2026,124 +2031,44 @@ internal sealed class MainForm : Form
         UpdateQueueRuntimeStatus();
         page.Controls.Add(toolbar, 0, 0);
 
-        var views = new TabControl { Dock = DockStyle.Fill, RightToLeft = RightToLeft.Yes, RightToLeftLayout = true };
-        var primaryTab = new TabPage("نمای اصلی (کنترل صف)") { BackColor = AppTheme.Surface };
-        browser.Margin = new Padding(0);
-        primaryTab.Controls.Add(browser);
-        views.TabPages.Add(primaryTab);
-        views.TabPages.Add(CreateExternalBrowserTab("نمای دوم | Google Chrome", "Google Chrome", "chrome.exe"));
-        views.TabPages.Add(CreateExternalBrowserTab("نمای سوم | Mozilla Firefox", "Mozilla Firefox", "firefox.exe"));
-        page.Controls.Add(views, 0, 1);
+        browserViews = new TabControl { Dock = DockStyle.Fill, RightToLeft = RightToLeft.Yes, RightToLeftLayout = true };
+        string[] titles = ["نشست مستقل ۱ | اصلی", "نشست مستقل ۲", "نشست مستقل ۳"];
+        for (int i = 0; i < browserTabs.Length; i++)
+        {
+            var tab = new TabPage(titles[i]) { BackColor = AppTheme.Surface };
+            browserTabs[i].Margin = new Padding(0);
+            tab.Controls.Add(browserTabs[i]);
+            browserViews.TabPages.Add(tab);
+        }
+        browserViews.SelectedIndexChanged += (_, _) =>
+        {
+            if (changingBrowserTab || browserViews == null) return;
+            if (activeApplicantId.HasValue || submissionFlowOpenedUtc != DateTime.MinValue)
+            {
+                changingBrowserTab = true;
+                browserViews.SelectedIndex = activeBrowserIndex;
+                changingBrowserTab = false;
+                browserStatus.Text = "تا تعیین تکلیف پرونده فعال، تغییر دستی نشست مرورگر مجاز نیست.";
+                return;
+            }
+            activeBrowserIndex = Math.Clamp(browserViews.SelectedIndex, 0, browserTabs.Length - 1);
+            UpdateBrowserAddress();
+        };
+        page.Controls.Add(browserViews, 0, 1);
         return page;
     }
 
-    private TabPage CreateExternalBrowserTab(string title, string browserName, string executableName)
+    private void SelectBrowserSession(int index)
     {
-        var tab = new TabPage(title) { BackColor = AppTheme.Surface };
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, BackColor = AppTheme.Surface, Padding = new Padding(12) };
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-
-        var addressBar = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Padding = new Padding(4) };
-        var address = new TextBox
+        if (index < 0 || index >= browserTabs.Length) throw new ArgumentOutOfRangeException(nameof(index));
+        activeBrowserIndex = index;
+        if (browserViews != null && browserViews.SelectedIndex != index)
         {
-            Width = 560,
-            Height = 28,
-            Font = AppTheme.Body,
-            RightToLeft = RightToLeft.No,
-            PlaceholderText = "نشانی HTTP یا HTTPS؛ خالی باشد صفحه مرورگر اصلی باز می‌شود"
-        };
-        var open = MakeButton("بازکردن دستی در " + browserName, true, 190, (_, _) =>
-            OpenExternalBrowser(executableName, browserName, address.Text));
-        addressBar.Controls.Add(address);
-        addressBar.Controls.Add(open);
-
-        var note = new Label
-        {
-            Dock = DockStyle.Fill,
-            TextAlign = ContentAlignment.TopRight,
-            Font = AppTheme.Body,
-            ForeColor = AppTheme.Muted,
-            Padding = new Padding(12),
-            Text = browserName + " به‌صورت برنامه مستقل ویندوز باز می‌شود. انتقال صفحه و ادامه کار فقط با انتخاب اپراتور انجام می‌شود؛ این نما CAPTCHA یا ارسال نهایی را خودکار تکرار نمی‌کند."
-        };
-
-        layout.Controls.Add(addressBar, 0, 0);
-        layout.Controls.Add(note, 0, 1);
-        tab.Controls.Add(layout);
-        return tab;
-    }
-
-    private void OpenExternalBrowser(string executableName, string browserName, string requestedAddress)
-    {
-        string target = requestedAddress.Trim();
-        if (string.IsNullOrWhiteSpace(target))
-            target = browser.Source?.ToString() ?? OfficialUrl;
-
-        if (!Uri.TryCreate(target, UriKind.Absolute, out Uri? uri) ||
-            (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
-        {
-            MessageBox.Show("فقط نشانی کامل HTTP یا HTTPS مجاز است.", "نشانی نامعتبر", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return;
+            changingBrowserTab = true;
+            browserViews.SelectedIndex = index;
+            changingBrowserTab = false;
         }
-
-        try
-        {
-            string executable = FindExternalBrowserExecutable(executableName) ?? executableName;
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = executable,
-                Arguments = "\"" + uri.AbsoluteUri + "\"",
-                UseShellExecute = true
-            });
-            LocalData.Log("مرورگر خارجی", $"اپراتور صفحه {uri.Host} را برای ادامه دستی در {browserName} باز کرد.");
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show(
-                $"بازکردن {browserName} ناموفق بود. مطمئن شوید مرورگر نصب است.\n{ex.Message}",
-                "مرورگر نصب نیست یا اجرا نشد",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Warning);
-        }
-    }
-
-    private static string? FindExternalBrowserExecutable(string executableName)
-    {
-        string[] registryPaths =
-        [
-            $@"Software\Microsoft\Windows\CurrentVersion\App Paths\{executableName}",
-            $@"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{executableName}",
-            $@"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\{executableName}"
-        ];
-
-        foreach (string registryPath in registryPaths)
-        {
-            using RegistryKey? userKey = Registry.CurrentUser.OpenSubKey(registryPath);
-            string? userPath = (userKey?.GetValue(null) as string)?.Trim('"');
-            if (!string.IsNullOrWhiteSpace(userPath) && File.Exists(userPath)) return userPath;
-
-            using RegistryKey? machineKey = Registry.LocalMachine.OpenSubKey(registryPath);
-            string? machinePath = (machineKey?.GetValue(null) as string)?.Trim('"');
-            if (!string.IsNullOrWhiteSpace(machinePath) && File.Exists(machinePath)) return machinePath;
-        }
-
-        string[] roots =
-        [
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
-        ];
-        string relativePath = executableName.Equals("chrome.exe", StringComparison.OrdinalIgnoreCase)
-            ? Path.Combine("Google", "Chrome", "Application", "chrome.exe")
-            : Path.Combine("Mozilla Firefox", "firefox.exe");
-
-        foreach (string root in roots.Where(x => !string.IsNullOrWhiteSpace(x)))
-        {
-            string candidate = Path.Combine(root, relativePath);
-            if (File.Exists(candidate)) return candidate;
-        }
-        return null;
+        UpdateBrowserAddress();
     }
 
     private Control BuildReceiptsPage()
@@ -4251,26 +4176,46 @@ internal sealed class MainForm : Form
     {
         try
         {
-            await browser.EnsureCoreWebView2Async();
-            browser.CoreWebView2.Settings.AreDevToolsEnabled = false;
-            browser.CoreWebView2.NavigationStarting += OnNavigationStarting;
-            browser.CoreWebView2.NavigationCompleted += OnNavigationCompleted;
-            browser.CoreWebView2.SourceChanged += (_, _) => UpdateBrowserAddress();
+            string profileRoot = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "YarBotNobat", "WebView2Profiles");
+            Directory.CreateDirectory(profileRoot);
+
+            for (int i = 0; i < browserTabs.Length; i++)
+            {
+                string userDataFolder = Path.Combine(profileRoot, "Session" + (i + 1));
+                Directory.CreateDirectory(userDataFolder);
+                CoreWebView2Environment environment = await CoreWebView2Environment.CreateAsync(
+                    browserExecutableFolder: null,
+                    userDataFolder: userDataFolder);
+                WebView2 view = browserTabs[i];
+                await view.EnsureCoreWebView2Async(environment);
+                view.CoreWebView2.Settings.AreDevToolsEnabled = false;
+                view.CoreWebView2.NavigationStarting += OnNavigationStarting;
+                view.CoreWebView2.NavigationCompleted += OnNavigationCompleted;
+                view.CoreWebView2.SourceChanged += (_, _) =>
+                {
+                    if (ReferenceEquals(view, browser)) UpdateBrowserAddress();
+                };
+                LocalData.Log("نشست مرورگر", $"نشست داخلی {i + 1} با پوشه داده مستقل آماده شد.");
+            }
+
+            SelectBrowserSession(0);
             webReady = true;
-            globalStatus.Text = "● مرورگر آماده";
-            dashboardBrowserStatus.Text = "● مرورگر داخلی آماده است";
+            globalStatus.Text = "● سه نشست مرورگر آماده";
+            dashboardBrowserStatus.Text = "● سه نشست مستقل WebView2 آماده هستند";
             dashboardBrowserStatus.ForeColor = AppTheme.Green;
-            LocalData.Log("برنامه", "مرورگر داخلی WebView2 آماده شد.");
+            LocalData.Log("برنامه", "هر سه نشست داخلی WebView2 با کوکی و ذخیره‌سازی مستقل آماده شدند.");
             await NavigateOfficialAsync();
         }
         catch (Exception ex)
         {
             webReady = false;
             globalStatus.Text = "● مرورگر در دسترس نیست";
-            dashboardBrowserStatus.Text = "● مرورگر داخلی در دسترس نیست";
+            dashboardBrowserStatus.Text = "● آماده‌سازی نشست‌های مرورگر ناموفق بود";
             dashboardBrowserStatus.ForeColor = AppTheme.Red;
-            LocalData.Log("خطا", "راه‌اندازی WebView2 ناموفق بود: " + ex.Message);
-            MessageBox.Show("Microsoft Edge WebView2 Runtime برای مرورگر داخلی لازم است.\n\n" + ex.Message, "خطای مرورگر", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            LocalData.Log("خطا", "راه‌اندازی نشست‌های مستقل WebView2 ناموفق بود: " + ex.Message);
+            MessageBox.Show("Microsoft Edge WebView2 Runtime برای مرورگر داخلی لازم است. اگر آماده‌سازی یکی از نشست‌ها شکست خورد، پوشه‌های داده را بررسی کنید.\n\n" + ex.Message, "خطای مرورگر", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
@@ -4631,7 +4576,7 @@ internal sealed class MainForm : Form
         if (disposing)
         {
             routeTimer.Dispose(); clockTimer.Dispose(); queueTimer.Dispose(); mashhadScheduleTimer.Dispose(); captchaAlarmTimer.Dispose(); SetThreadExecutionState(EsContinuous);
-            tray.Visible = false; tray.Dispose(); browser.Dispose();
+            tray.Visible = false; tray.Dispose(); foreach (WebView2 view in browserTabs) view.Dispose();
         }
         base.Dispose(disposing);
     }
