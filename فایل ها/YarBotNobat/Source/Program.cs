@@ -1493,6 +1493,7 @@ internal sealed class MainForm : Form
     private readonly DataGridView telegramRequestsGrid = CreateGrid();
     private readonly TextBox telegramApiUrlBox = new() { Font = AppTheme.Body, BorderStyle = BorderStyle.FixedSingle, RightToLeft = RightToLeft.No };
     private readonly TextBox telegramApiTokenBox = new() { Font = AppTheme.Body, BorderStyle = BorderStyle.FixedSingle, UseSystemPasswordChar = true };
+    private readonly TextBox paymentInstructionsBox = new() { Font = AppTheme.Body, BorderStyle = BorderStyle.FixedSingle, Multiline = true, ScrollBars = ScrollBars.Vertical, RightToLeft = RightToLeft.Yes };
     private readonly Label telegramApiStatusLabel = new() { AutoSize = true, Font = AppTheme.Small, ForeColor = AppTheme.Muted };
     private readonly List<string> temporaryReceiptFiles = [];
     private List<TelegramDesktopRequest> telegramRequests = [];
@@ -1992,7 +1993,7 @@ internal sealed class MainForm : Form
     private Control BuildTelegramPage()
     {
         var page = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new Padding(0, 6, 4, 8), BackColor = AppTheme.Background };
-        page.RowStyles.Add(new RowStyle(SizeType.Absolute, 164));
+        page.RowStyles.Add(new RowStyle(SizeType.Absolute, 282));
         page.RowStyles.Add(new RowStyle(SizeType.Absolute, 54));
         page.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
@@ -2017,7 +2018,15 @@ internal sealed class MainForm : Form
         refresh.Location = new Point(560, 108);
         refresh.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         telegramApiStatusLabel.Location = new Point(730, 82);
-        config.Controls.AddRange([urlLabel, telegramApiUrlBox, tokenLabel, telegramApiTokenBox, save, refresh, telegramApiStatusLabel]);
+        var paymentLabel = new Label { Text = "راهنمای پرداخت بانکی برای کاربر:", AutoSize = true, Font = AppTheme.Body, ForeColor = AppTheme.Text, Location = new Point(18, 160) };
+        paymentInstructionsBox.Location = new Point(215, 154);
+        paymentInstructionsBox.Height = 78;
+        paymentInstructionsBox.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        paymentInstructionsBox.PlaceholderText = "شماره کارت/حساب، نام صاحب حساب و توضیح پرداخت را وارد کنید؛ اطلاعات فقط در D1 رمزنگاری می‌شود.";
+        var savePayment = MakeButton("ذخیره راهنمای پرداخت", false, 175, async (_, _) => await SavePaymentInstructionsAsync());
+        savePayment.Location = new Point(560, 237);
+        savePayment.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        config.Controls.AddRange([urlLabel, telegramApiUrlBox, tokenLabel, telegramApiTokenBox, save, refresh, telegramApiStatusLabel, paymentLabel, paymentInstructionsBox, savePayment]);
         config.Resize += (_, _) =>
         {
             int right = config.ClientSize.Width - 22;
@@ -2026,6 +2035,8 @@ internal sealed class MainForm : Form
             int inputWidth = Math.Max(220, save.Left - telegramApiUrlBox.Left - 14);
             telegramApiUrlBox.Width = inputWidth;
             telegramApiTokenBox.Width = inputWidth;
+            paymentInstructionsBox.Width = inputWidth;
+            savePayment.Left = right - savePayment.Width;
             telegramApiStatusLabel.Left = Math.Min(config.ClientSize.Width - telegramApiStatusLabel.Width - 18, refresh.Right + 14);
         };
         page.Controls.Add(config, 0, 0);
@@ -2050,7 +2061,10 @@ internal sealed class MainForm : Form
         page.Controls.Add(telegramRequestsGrid, 0, 2);
 
         if (!string.IsNullOrWhiteSpace(GetTelegramApiToken()))
+        {
             _ = ReloadTelegramRequestsAsync(showErrors: false);
+            _ = LoadPaymentInstructionsAsync();
+        }
         else
             telegramApiStatusLabel.Text = "ابتدا در تلگرام، از حساب مدیر اصلی دستور /desktoplink را بگیرید.";
         return page;
@@ -2115,6 +2129,7 @@ internal sealed class MainForm : Form
             telegramApiUrlBox.Text = url;
             telegramApiTokenBox.Clear();
             telegramApiStatusLabel.Text = "جفت‌سازی امن انجام شد؛ در حال دریافت درخواست‌ها...";
+            await LoadPaymentInstructionsAsync();
             await ReloadTelegramRequestsAsync();
         }
         catch (Exception ex)
@@ -2122,6 +2137,57 @@ internal sealed class MainForm : Form
             telegramApiStatusLabel.Text = "جفت‌سازی انجام نشد.";
             LocalData.Log("ربات تلگرام", "جفت‌سازی امن برنامه با ربات ناموفق بود: " + ex.Message);
             MessageBox.Show(ex.Message, "اتصال امن به ربات", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private async Task LoadPaymentInstructionsAsync()
+    {
+        if (!TryGetTelegramConnection(out string token)) return;
+        try
+        {
+            string value = await TelegramDesktopApi.GetPaymentInstructionsAsync(appSettings.TelegramApiBaseUrl, token);
+            if (!IsDisposed) paymentInstructionsBox.Text = value;
+        }
+        catch (Exception ex)
+        {
+            LocalData.Log("ربات تلگرام", "دریافت راهنمای پرداخت ناموفق بود: " + ex.Message);
+        }
+    }
+
+    private async Task SavePaymentInstructionsAsync()
+    {
+        if (!TryGetTelegramConnection(out string token))
+        {
+            MessageBox.Show("ابتدا اتصال امن برنامه به ربات را با کد /desktoplink برقرار کنید.",
+                "اتصال لازم است", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        string value = paymentInstructionsBox.Text.Trim();
+        if (value.Length > 2000)
+        {
+            MessageBox.Show("راهنمای پرداخت حداکثر ۲۰۰۰ نویسه باشد.", "متن طولانی است", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(value) &&
+            MessageBox.Show("راهنمای پرداخت حذف شود؟ تا ثبت راهنمای جدید، ربات از کاربران نمی‌خواهد وجهی واریز کنند.",
+                "حذف راهنمای پرداخت", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+            return;
+
+        try
+        {
+            await TelegramDesktopApi.SavePaymentInstructionsAsync(appSettings.TelegramApiBaseUrl, token, value);
+            telegramApiStatusLabel.Text = string.IsNullOrWhiteSpace(value)
+                ? "راهنمای پرداخت حذف شد؛ ربات فعلاً درخواست واریز وجه نمی‌کند."
+                : "راهنمای پرداخت به‌صورت رمزنگاری‌شده ذخیره شد.";
+            MessageBox.Show("راهنمای پرداخت با موفقیت ذخیره شد.", "تنظیمات پرداخت", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            telegramApiStatusLabel.Text = "ذخیره راهنمای پرداخت ناموفق بود.";
+            LocalData.Log("ربات تلگرام", "ذخیره راهنمای پرداخت ناموفق بود: " + ex.Message);
+            MessageBox.Show(ex.Message, "تنظیمات پرداخت", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
