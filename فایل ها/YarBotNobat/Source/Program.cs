@@ -58,6 +58,7 @@ internal sealed class ApplicantProfile
     public string DocumentPath { get; set; } = "";
     public string Status { get; set; } = "پیش‌نویس";
     public string ReceiptFolder { get; set; } = "";
+    public string TelegramCaseCode { get; set; } = "";
     public string CreatedAt { get; set; } = DateTime.Now.ToString("O");
     public string UpdatedAt { get; set; } = DateTime.Now.ToString("O");
     public int AttemptCount { get; set; }
@@ -1020,6 +1021,8 @@ internal sealed class YarBotAppSettings
     public bool StartWithWindows { get; set; } = true;
     // Persisted so a restart never silently starts a second applicant while one is awaiting review.
     public string ActiveApplicantId { get; set; } = "";
+    public string TelegramApiBaseUrl { get; set; } = "https://komakyar-mohajer-db.catgpt1405.workers.dev";
+    public string TelegramApiTokenProtected { get; set; } = "";
 }
 
 internal static class AppSettingsStore
@@ -1487,6 +1490,13 @@ internal sealed class MainForm : Form
     private readonly DataGridView queueGrid = CreateGrid();
     private readonly DataGridView receiptsGrid = CreateGrid();
     private readonly DataGridView logsGrid = CreateGrid();
+    private readonly DataGridView telegramRequestsGrid = CreateGrid();
+    private readonly TextBox telegramApiUrlBox = new() { Font = AppTheme.Body, BorderStyle = BorderStyle.FixedSingle, RightToLeft = RightToLeft.No };
+    private readonly TextBox telegramApiTokenBox = new() { Font = AppTheme.Body, BorderStyle = BorderStyle.FixedSingle, UseSystemPasswordChar = true };
+    private readonly Label telegramApiStatusLabel = new() { AutoSize = true, Font = AppTheme.Small, ForeColor = AppTheme.Muted };
+    private readonly List<string> temporaryReceiptFiles = [];
+    private List<TelegramDesktopRequest> telegramRequests = [];
+    private bool telegramRequestBusy;
     private readonly WebView2 browser = new() { Dock = DockStyle.Fill };
     private readonly Panel pageHost = new() { Dock = DockStyle.Fill, BackColor = AppTheme.Background };
     private readonly Dictionary<string, Control> pageCache = new(StringComparer.OrdinalIgnoreCase);
@@ -1623,6 +1633,7 @@ internal sealed class MainForm : Form
         nav.Controls.Add(NavButton("◫   نمای کلی", "dashboard"));
         nav.Controls.Add(NavButton("▤   پرونده متقاضیان", "applicants"));
         nav.Controls.Add(NavButton("⇄   صف پردازش", "queue"));
+        nav.Controls.Add(NavButton("✉   ربات تلگرام / رسید بانکی", "telegram"));
         nav.Controls.Add(NavButton("◎   پایش و مرورگر", "browser"));
         nav.Controls.Add(NavButton("▣   بایگانی رسیدها", "receipts"));
         nav.Controls.Add(NavButton("≡   گزارش فعالیت", "logs"));
@@ -1690,6 +1701,7 @@ internal sealed class MainForm : Form
             "dashboard" => "نمای کلی",
             "applicants" => "مدیریت متقاضیان",
             "queue" => "صف پردازش متقاضیان",
+            "telegram" => "اتصال ربات تلگرام و بررسی رسید بانکی",
             "browser" => "پایش و فرم رسمی",
             "receipts" => "بایگانی رسیدها",
             "logs" => "گزارش فعالیت",
@@ -1701,6 +1713,7 @@ internal sealed class MainForm : Form
             "dashboard" => "نمای لحظه‌ای پرونده‌ها، رسیدها و وضعیت سامانه",
             "applicants" => "ثبت، ویرایش و نگهداری اطلاعات متقاضیان",
             "queue" => "پردازش کنترل‌شده پرونده‌ها به‌ترتیب، بدون ارسال تکراری",
+            "telegram" => "مشاهده رسیدهای بانکی، تأیید پرداخت و ارسال خودکار PDF نوبت",
             "browser" => "مرورگر داخلی برای فرم رسمی و تشخیص صفحه رسید",
             "receipts" => "رسیدهای بایگانی‌شده و فایل‌های قابل مشاهده",
             "logs" => "سوابق خطاها، تغییر وضعیت‌ها و عملیات برنامه",
@@ -1723,6 +1736,7 @@ internal sealed class MainForm : Form
                 "dashboard" => BuildDashboardPage(),
                 "applicants" => BuildApplicantsPage(),
                 "queue" => BuildQueuePage(),
+                "telegram" => BuildTelegramPage(),
                 "browser" => BuildBrowserPage(),
                 "receipts" => BuildReceiptsPage(),
                 "logs" => BuildLogsPage(),
