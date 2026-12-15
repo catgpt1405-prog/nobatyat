@@ -1528,6 +1528,7 @@ internal sealed class MainForm : Form
     private readonly System.Windows.Forms.Timer routeTimer = new() { Interval = 2000 };
     private readonly System.Windows.Forms.Timer clockTimer = new() { Interval = 1000 };
     private readonly System.Windows.Forms.Timer queueTimer = new() { Interval = 1000 };
+    private readonly System.Windows.Forms.Timer telegramRefreshTimer = new() { Interval = 20000 };
     private bool webReady;
     private bool isSavingReceipt;
     private bool receiptSavedForCurrentPage;
@@ -1586,6 +1587,12 @@ internal sealed class MainForm : Form
         ConfigureTray();
         routeTimer.Tick += async (_, _) => await CheckReceiptRouteAsync();
         routeTimer.Start();
+        telegramRefreshTimer.Tick += async (_, _) =>
+        {
+            if (currentPage == "telegram" && !telegramRequestBusy)
+                await ReloadTelegramRequestsAsync(showErrors: false);
+        };
+        telegramRefreshTimer.Start();
         clockTimer.Tick += (_, _) => UpdateClock();
         clockTimer.Start();
         queueTimer.Tick += async (_, _) => await AutoQueueTickAsync();
@@ -2042,7 +2049,7 @@ internal sealed class MainForm : Form
         page.Controls.Add(telegramRequestsGrid, 0, 2);
 
         if (!string.IsNullOrWhiteSpace(GetTelegramApiToken()))
-            _ = ReloadTelegramRequestsAsync();
+            _ = ReloadTelegramRequestsAsync(showErrors: false);
         else
             telegramApiStatusLabel.Text = "ابتدا توکن اتصال را ذخیره کنید.";
         return page;
@@ -2111,7 +2118,7 @@ internal sealed class MainForm : Form
         }
     }
 
-    private async Task ReloadTelegramRequestsAsync()
+    private async Task ReloadTelegramRequestsAsync(bool showErrors = true)
     {
         if (telegramRequestBusy) return;
         if (!TryGetTelegramConnection(out string token))
@@ -2141,7 +2148,7 @@ internal sealed class MainForm : Form
         {
             telegramApiStatusLabel.Text = "خطا در دریافت درخواست‌ها";
             LocalData.Log("ربات تلگرام", "دریافت فهرست درخواست‌ها ناموفق بود: " + ex.Message);
-            MessageBox.Show(ex.Message, "ارتباط با ربات", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (showErrors) MessageBox.Show(ex.Message, "ارتباط با ربات", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         finally { telegramRequestBusy = false; }
     }
@@ -4234,7 +4241,7 @@ internal sealed class MainForm : Form
     {
         if (disposing)
         {
-            routeTimer.Dispose(); clockTimer.Dispose(); queueTimer.Dispose(); SetThreadExecutionState(EsContinuous);
+            routeTimer.Dispose(); clockTimer.Dispose(); queueTimer.Dispose(); telegramRefreshTimer.Stop(); telegramRefreshTimer.Dispose(); SetThreadExecutionState(EsContinuous);
             foreach (string temporary in temporaryReceiptFiles)
             {
                 try { if (File.Exists(temporary)) File.Delete(temporary); } catch { }
