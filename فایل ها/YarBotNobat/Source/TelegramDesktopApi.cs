@@ -40,6 +40,14 @@ internal sealed class TelegramDesktopRequestsResponse
     [JsonPropertyName("error")] public string Error { get; set; } = "";
 }
 
+internal sealed class TelegramDesktopPairResponse
+{
+    [JsonPropertyName("ok")] public bool Ok { get; set; }
+    [JsonPropertyName("token")] public string Token { get; set; } = "";
+    [JsonPropertyName("client_id")] public string ClientId { get; set; } = "";
+    [JsonPropertyName("error")] public string Error { get; set; } = "";
+}
+
 internal sealed class TelegramDesktopApiException(string message, HttpStatusCode statusCode) : Exception(message)
 {
     public HttpStatusCode StatusCode { get; } = statusCode;
@@ -75,6 +83,25 @@ internal static class TelegramDesktopApi
         }
         catch (JsonException) { }
         throw new TelegramDesktopApiException(message, response.StatusCode);
+    }
+
+    public static async Task<string> PairAsync(string baseUrl, string pairingCode, string clientName, CancellationToken cancellationToken = default)
+    {
+        if (!Uri.TryCreate(baseUrl.Trim().TrimEnd('/') + "/api/desktop/pair", UriKind.Absolute, out Uri? uri) ||
+            uri.Scheme != Uri.UriSchemeHttps)
+            throw new InvalidOperationException("نشانی API باید یک URL معتبر HTTPS باشد.");
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, uri)
+        {
+            Content = JsonContent.Create(new { code = pairingCode.Trim(), client_name = clientName }, options: JsonOptions)
+        };
+        using HttpResponseMessage response = await Client.SendAsync(request, cancellationToken);
+        await EnsureSuccessAsync(response, cancellationToken);
+        await using Stream stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        TelegramDesktopPairResponse? result = await JsonSerializer.DeserializeAsync<TelegramDesktopPairResponse>(stream, JsonOptions, cancellationToken);
+        if (result?.Ok != true || result.Token.Length < 40)
+            throw new InvalidOperationException(result?.Error ?? "پاسخ جفت‌سازی معتبر نیست.");
+        return result.Token;
     }
 
     public static async Task<List<TelegramDesktopRequest>> GetRequestsAsync(string baseUrl, string token, CancellationToken cancellationToken = default)
