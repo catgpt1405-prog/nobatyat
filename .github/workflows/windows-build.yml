@@ -7,7 +7,7 @@ on:
       - 'فایل ها/YarBotNobat/**'
       - '.github/workflows/windows-build.yml'
   push:
-    branches: [ main ]
+    branches: [ main, codex/safe-browser-and-queue ]
     paths:
       - 'فایل ها/YarBotNobat/**'
       - '.github/workflows/windows-build.yml'
