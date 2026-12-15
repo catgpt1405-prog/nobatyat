@@ -4268,7 +4268,7 @@ internal sealed class MainForm : Form
     {
         // Each WebView2 has an independent session. Ignore background-session events;
         // shared queue/receipt state belongs only to the selected session.
-        if (sender is not WebView2 source || !ReferenceEquals(source, browser)) return;
+        if (sender is not CoreWebView2 source || !ReferenceEquals(source, browser.CoreWebView2)) return;
         if (IsReceiptUrl(e.Uri))
         {
             receiptSavedForCurrentPage = false;
