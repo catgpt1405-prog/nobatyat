@@ -44,7 +44,8 @@ public sealed class MainForm : Form
     private readonly Label _browserStatus = new();
     private readonly Panel _captchaBanner = new();
     private readonly Label _captchaBannerText = new();
-    private readonly System.Windows.Forms.Timer _captchaTimeoutTimer = new() { Interval = 6000 };
+    private readonly System.Windows.Forms.Timer _captchaTimeoutTimer = new() { Interval = 500 };
+    private bool _captchaAlertInProgress;
 
     private bool _loadingClientPicker;
     private bool _loadingAppointmentClient;
@@ -83,11 +84,19 @@ public sealed class MainForm : Form
         ShowPage("dashboard");
         _captchaTimeoutTimer.Tick += (_, _) =>
         {
-            _captchaTimeoutTimer.Stop();
-            if (_activeBrowserTab is not { CaptchaVisible: true } tab || tab.CaptchaWarningShown) return;
-            tab.CaptchaWarningShown = true;
-            UpdateCaptchaBanner(tab);
-            SetStatus("CAPTCHA بیش از ۶ ثانیه باز مانده است؛ تکمیل انسانی لازم است. برای جلوگیری از ثبت تکراری، ارسال مجدد خودکار انجام نمی‌شود.");
+            bool pending = false;
+            foreach (BrowserTabState tab in _browserTabs)
+            {
+                if (!tab.CaptchaVisible || tab.CaptchaWarningShown) continue;
+                pending = true;
+                if (DateTime.UtcNow - tab.CaptchaDetectedAt < TimeSpan.FromSeconds(6)) continue;
+                tab.CaptchaWarningShown = true;
+                if (tab == _activeBrowserTab) UpdateCaptchaBanner(tab);
+                SetStatus($"تأیید امنیتی در تب {tab.Index + 1} بیش از ۶ ثانیه فعال است؛ لطفاً دستی رسیدگی کنید.");
+            }
+
+            if (!_browserTabs.Any(x => x.CaptchaVisible && !x.CaptchaWarningShown))
+                _captchaTimeoutTimer.Stop();
         };
     }
 
@@ -1230,7 +1239,7 @@ public sealed class MainForm : Form
 
     private void Browser_WebMessageReceived(BrowserTabState tab, Microsoft.Web.WebView2.Core.CoreWebView2WebMessageReceivedEventArgs e)
     {
-        if (tab != _activeBrowserTab || !string.Equals(tab.View?.Source?.Host, "ivsf.gsia.gov.af", StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(tab.View?.Source?.Host, "ivsf.gsia.gov.af", StringComparison.OrdinalIgnoreCase))
             return;
         try
         {
@@ -1244,26 +1253,48 @@ public sealed class MainForm : Form
             {
                 tab.CaptchaVisible = false;
                 tab.CaptchaWarningShown = false;
+                tab.CaptchaDetectedAt = DateTime.MinValue;
                 if (tab == _activeBrowserTab)
                 {
-                    _captchaTimeoutTimer.Stop();
                     _captchaBanner.Visible = false;
+                    SetStatus("تأیید امنیتی در تب فعال دیگر شناسایی نمی‌شود.");
                 }
+                if (!_browserTabs.Any(x => x.CaptchaVisible && !x.CaptchaWarningShown))
+                    _captchaTimeoutTimer.Stop();
                 return;
             }
+
             if (!tab.CaptchaVisible)
             {
                 tab.CaptchaVisible = true;
                 tab.CaptchaWarningShown = false;
-                if (tab == _activeBrowserTab)
-                {
-                    _captchaTimeoutTimer.Stop();
-                    _captchaTimeoutTimer.Start();
-                }
+                tab.CaptchaDetectedAt = DateTime.UtcNow;
+                _captchaTimeoutTimer.Start();
+                _ = PlayCaptchaAlertAsync();
+                SetStatus($"تأیید امنیتی در تب {tab.Index + 1} شناسایی شد؛ لطفاً آن را دستی تکمیل کنید.");
             }
+
             if (tab == _activeBrowserTab) UpdateCaptchaBanner(tab);
         }
         catch (JsonException) { }
+    }
+
+    private async Task PlayCaptchaAlertAsync()
+    {
+        if (_captchaAlertInProgress) return;
+        _captchaAlertInProgress = true;
+        try
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                System.Media.SystemSounds.Exclamation.Play();
+                if (i < 2) await Task.Delay(350);
+            }
+        }
+        finally
+        {
+            _captchaAlertInProgress = false;
+        }
     }
 
     private void UpdateCaptchaBanner(BrowserTabState tab)
@@ -1275,8 +1306,8 @@ public sealed class MainForm : Form
         }
 
         _captchaBannerText.Text = tab.CaptchaWarningShown
-            ? "CAPTCHA همچنان فعال است (بیش از ۶ ثانیه). لطفاً آن را شخصاً در همین تب تکمیل کنید؛ برنامه تب دیگری را برای ارسال مجدد انتخاب نمی‌کند تا از ثبت تکراری جلوگیری شود."
-            : "تأیید امنیتی نمایش داده شد. لطفاً شخصاً آن را در صفحه تکمیل کنید؛ برنامه در CAPTCHA مداخله نمی‌کند.";
+            ? "تأیید امنیتی بیش از ۶ ثانیه فعال است. لطفاً همین تب را دستی تکمیل کنید؛ برنامه برای دور زدن کنترل امنیتی به تب دیگری نمی‌رود."
+            : "تأیید امنیتی شناسایی شد. سه بوق هشدار پخش شد؛ لطفاً آن را شخصاً در همین صفحه تکمیل کنید.";
         _captchaBanner.Visible = true;
     }
 
@@ -1746,5 +1777,6 @@ public sealed class MainForm : Form
         public bool Initialized { get; set; }
         public bool CaptchaVisible { get; set; }
         public bool CaptchaWarningShown { get; set; }
+        public DateTime CaptchaDetectedAt { get; set; }
     }
 }
