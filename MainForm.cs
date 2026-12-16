@@ -44,6 +44,7 @@ public sealed class MainForm : Form
     private readonly Label _browserStatus = new();
     private readonly Panel _captchaBanner = new();
     private readonly Label _captchaBannerText = new();
+    private readonly System.Windows.Forms.Timer _captchaTimeoutTimer = new() { Interval = 6000 };
 
     private bool _loadingClientPicker;
     private bool _loadingAppointmentClient;
@@ -80,6 +81,14 @@ public sealed class MainForm : Form
         RefreshAppointmentGrid();
         RefreshDashboard();
         ShowPage("dashboard");
+        _captchaTimeoutTimer.Tick += (_, _) =>
+        {
+            _captchaTimeoutTimer.Stop();
+            if (_activeBrowserTab is not { CaptchaVisible: true } tab || tab.CaptchaWarningShown) return;
+            tab.CaptchaWarningShown = true;
+            UpdateCaptchaBanner(tab);
+            SetStatus("CAPTCHA بیش از ۶ ثانیه باز مانده است؛ تکمیل انسانی لازم است. برای جلوگیری از ثبت تکراری، ارسال مجدد خودکار انجام نمی‌شود.");
+        };
     }
 
     private void LoadLocalData()
@@ -992,6 +1001,16 @@ public sealed class MainForm : Form
         _addressBar.Text = tab.Url == "about:blank" ? "" : tab.Url;
         _browserStatus.Text = tab.Title;
         _captchaBanner.Visible = false;
+        if (tab.CaptchaVisible)
+        {
+            UpdateCaptchaBanner(tab);
+            if (!tab.CaptchaWarningShown)
+            {
+                _captchaTimeoutTimer.Stop();
+                _captchaTimeoutTimer.Start();
+            }
+        }
+        else _captchaTimeoutTimer.Stop();
 
         if (tab.View is null)
         {
@@ -1136,17 +1155,42 @@ public sealed class MainForm : Form
             bool visible = google || cloudflare;
             if (!visible)
             {
-                _captchaBanner.Visible = false;
+                tab.CaptchaVisible = false;
+                tab.CaptchaWarningShown = false;
+                if (tab == _activeBrowserTab)
+                {
+                    _captchaTimeoutTimer.Stop();
+                    _captchaBanner.Visible = false;
+                }
                 return;
             }
-            var names = new List<string>();
-            if (google) names.Add("Google reCAPTCHA");
-            if (cloudflare) names.Add("Cloudflare Turnstile");
-            _captchaBannerText.Text = "تأیید امنیتی نمایش داده شد: " + string.Join(" + ", names) +
-                "  |  لطفاً شخصاً آن را در صفحه تکمیل کنید؛ برنامه در CAPTCHA مداخله نمی‌کند.";
-            _captchaBanner.Visible = true;
+            if (!tab.CaptchaVisible)
+            {
+                tab.CaptchaVisible = true;
+                tab.CaptchaWarningShown = false;
+                if (tab == _activeBrowserTab)
+                {
+                    _captchaTimeoutTimer.Stop();
+                    _captchaTimeoutTimer.Start();
+                }
+            }
+            if (tab == _activeBrowserTab) UpdateCaptchaBanner(tab);
         }
         catch (JsonException) { }
+    }
+
+    private void UpdateCaptchaBanner(BrowserTabState tab)
+    {
+        if (!tab.CaptchaVisible || tab != _activeBrowserTab)
+        {
+            _captchaBanner.Visible = false;
+            return;
+        }
+
+        _captchaBannerText.Text = tab.CaptchaWarningShown
+            ? "CAPTCHA همچنان فعال است (بیش از ۶ ثانیه). لطفاً آن را شخصاً در همین تب تکمیل کنید؛ برنامه تب دیگری را برای ارسال مجدد انتخاب نمی‌کند تا از ثبت تکراری جلوگیری شود."
+            : "تأیید امنیتی نمایش داده شد. لطفاً شخصاً آن را در صفحه تکمیل کنید؛ برنامه در CAPTCHA مداخله نمی‌کند.";
+        _captchaBanner.Visible = true;
     }
 
     private async Task FillOfficialFormAsync()
@@ -1613,5 +1657,7 @@ public sealed class MainForm : Form
         public WebView2? View { get; set; }
         public bool Initializing { get; set; }
         public bool Initialized { get; set; }
+        public bool CaptchaVisible { get; set; }
+        public bool CaptchaWarningShown { get; set; }
     }
 }
