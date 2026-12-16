@@ -912,7 +912,9 @@ public sealed class MainForm : Form
         };
         toolbar.Controls.Add(_addressBar);
         AddBrowserButton(toolbar, "برو", "رفتن به نشانی", () => _ = NavigateActiveBrowserAsync(_addressBar.Text));
-        AddBrowserButton(toolbar, "⇱", "باز کردن در مرورگر ویندوز", OpenActiveBrowserExternally);
+        AddBrowserButton(toolbar, "Edge", "باز کردن نشانی فعال در Edge خارجی", OpenActiveBrowserExternally);
+        AddBrowserButton(toolbar, "Chrome", "باز کردن Chrome با نشست مستقل و اندازه همسان", () => OpenExternalBrowser("chrome"));
+        AddBrowserButton(toolbar, "Firefox", "باز کردن Firefox با نشست مستقل و اندازه همسان", () => OpenExternalBrowser("firefox"));
         _browserStatus.Dock = DockStyle.Fill;
         _browserStatus.AutoSize = true;
         _browserStatus.Padding = new Padding(5, 9, 0, 0);
@@ -1139,6 +1141,91 @@ public sealed class MainForm : Form
         string target = _activeBrowserTab?.Url ?? OfficialUrl;
         if (target == "about:blank") target = OfficialUrl;
         Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+    }
+
+    // Chrome and Firefox run as real desktop processes. Their persistent profiles are
+    // separate from WebView2 and from each other; profile data is never cleared here.
+    private void OpenExternalBrowser(string browser)
+    {
+        string target = _activeBrowserTab?.Url ?? OfficialUrl;
+        if (string.IsNullOrWhiteSpace(target) || target == "about:blank") target = OfficialUrl;
+
+        Rectangle bounds = _browserHost.RectangleToScreen(_browserHost.ClientRectangle);
+        int width = Math.Max(900, bounds.Width);
+        int height = Math.Max(650, bounds.Height);
+        int left = Math.Max(0, bounds.Left);
+        int top = Math.Max(0, bounds.Top);
+
+        string root = Path.Combine(_dataDirectory, "ExternalBrowserProfiles");
+        Directory.CreateDirectory(root);
+        string profile = Path.Combine(root, browser);
+        Directory.CreateDirectory(profile);
+
+        string? executable = FindBrowserExecutable(browser);
+        if (executable is null)
+        {
+            MessageBox.Show(this,
+                browser == "chrome"
+                    ? "Google Chrome نصب‌شده پیدا نشد. ابتدا Chrome را نصب کنید."
+                    : "Mozilla Firefox نصب‌شده پیدا نشد. ابتدا Firefox را نصب کنید.",
+                "مرورگر پیدا نشد", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        ProcessStartInfo start = new(executable) { UseShellExecute = false };
+        if (browser == "chrome")
+        {
+            start.ArgumentList.Add("--new-window");
+            start.ArgumentList.Add("--user-data-dir=" + profile);
+            start.ArgumentList.Add("--window-size=" + width + "," + height);
+            start.ArgumentList.Add("--window-position=" + left + "," + top);
+            start.ArgumentList.Add(target);
+        }
+        else
+        {
+            start.ArgumentList.Add("-no-remote");
+            start.ArgumentList.Add("-profile");
+            start.ArgumentList.Add(profile);
+            start.ArgumentList.Add("--new-window");
+            start.ArgumentList.Add("--width");
+            start.ArgumentList.Add(width.ToString());
+            start.ArgumentList.Add("--height");
+            start.ArgumentList.Add(height.ToString());
+            start.ArgumentList.Add(target);
+        }
+
+        try
+        {
+            Process.Start(start);
+            SetStatus(browser == "chrome"
+                ? "Chrome با پروفایل مستقل اجرا شد."
+                : "Firefox با پروفایل مستقل اجرا شد.");
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "اجرای مرورگر ناموفق بود:\\n" + ex.Message,
+                "خطای اجرای مرورگر", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private static string? FindBrowserExecutable(string browser)
+    {
+        string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        string programFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string[] candidates = browser == "chrome"
+            ? new[]
+            {
+                Path.Combine(programFiles, "Google", "Chrome", "Application", "chrome.exe"),
+                Path.Combine(programFilesX86, "Google", "Chrome", "Application", "chrome.exe"),
+                Path.Combine(local, "Google", "Chrome", "Application", "chrome.exe")
+            }
+            : new[]
+            {
+                Path.Combine(programFiles, "Mozilla Firefox", "firefox.exe"),
+                Path.Combine(programFilesX86, "Mozilla Firefox", "firefox.exe")
+            };
+        return candidates.FirstOrDefault(File.Exists);
     }
 
     private void Browser_WebMessageReceived(BrowserTabState tab, Microsoft.Web.WebView2.Core.CoreWebView2WebMessageReceivedEventArgs e)
